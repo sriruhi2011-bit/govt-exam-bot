@@ -33,20 +33,20 @@ class PrelimsDrillEngine:
 
         if is_bilingual:
             kannada_theme = module.get('kannada_title', module['title'])
-            return f"""🎯 <b>DAILY PRELIMS DRILL | ದೈನಂದಿನ ಪ್ರಿಲಿಮ್ಸ್ ಕ್ವಿಜ್ ({self.today_date})</b>
+            return f"""🎯 <b>DAILY QUIZ | ದೈನಂದಿನ ಕ್ವಿಜ್ ({self.today_date})</b>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 📚 <b>Subject / ವಿಷಯ:</b> {module['paper']}
-📌 <b>Theme / ವಿಷಯ:</b> {module['title']}
+📌 <b>Topic / ವಿಷಯ:</b> {module['title']}
 🇮🇳 <b>ಕನ್ನಡ:</b> {kannada_theme}
 🔢 <b>Questions / ಪ್ರಶ್ನೆಗಳು:</b> 3 Bilingual MCQs (ದ್ವಿಭಾಷಾ ಕ್ವಿಜ್)
 ⏱️ <b>Time / ಸಮಯ:</b> 1 Min per Question
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-🧠 <i>Attempt the interactive bilingual polls below! Tap to reveal the answer & explanation popup.
+🧠 <i>Attempt the interactive bilingual quiz polls below! Tap to reveal the answer & explanation.
 ಕೆಳಗಿನ ಕ್ವಿಜ್ ಪೋಲ್‌ಗಳಲ್ಲಿ ಸರಿಯಾದ ಉತ್ತರವನ್ನು ಆಯ್ಕೆ ಮಾಡಿ!</i>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-#PrelimsDrill #UPSC #KPSC #ದ್ವಿಭಾಷಾಕ್ವಿಜ್"""
+#DailyQuiz #UPSC #KPSC #ದ್ವಿಭಾಷಾಕ್ವಿಜ್"""
         elif is_kannada:
-            return f"""🎯 <b>ದೈನಂದಿನ ಪ್ರಿಲಿಮ್ಸ್ ಕ್ವಿಜ್ ಸರಣಿ | {self.today_date}</b>
+            return f"""🎯 <b>ದೈನಂದಿನ ಕ್ವಿಜ್ ಸರಣಿ | {self.today_date}</b>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 📚 <b>ವಿಷಯ:</b> {module['paper']}
 📌 <b>ಪ್ರಮುಖಾಂಶ:</b> {module.get('kannada_title', module['title'])}
@@ -57,16 +57,16 @@ class PrelimsDrillEngine:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 #KPSC #KAS #PSI #FDA #ಕ್ವಿಜ್"""
         else:
-            return f"""🎯 <b>DAILY PRELIMS & OBJECTIVE DRILL | {self.today_date}</b>
+            return f"""🎯 <b>DAILY QUIZ | {self.today_date}</b>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 📚 <b>Subject:</b> {module['paper']}
-📌 <b>Theme:</b> {module['title']}
+📌 <b>Topic:</b> {module['title']}
 🔢 <b>Questions:</b> 3 High-Yield Standard MCQs
 ⏱️ <b>Time:</b> 1 Minute per Question
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-🧠 <i>Attempt the interactive polls below! Tap your answer to check correctness & read the explanation popup.</i>
+🧠 <i>Attempt the interactive quiz polls below! Tap your answer to check correctness & read the explanation.</i>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-#PrelimsDrill #UPSC #KPSC #MCQPractice"""
+#DailyQuiz #UPSC #KPSC #MCQPractice"""
 
     def get_poll_items(self, module: Dict[str, Any] = None, is_bilingual: bool = True) -> List[Dict[str, Any]]:
         if not module:
