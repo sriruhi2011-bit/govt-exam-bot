@@ -7,3 +7,4 @@ filelock
 schedule
 jinja2
 playwright
+browser-use==1.0.8

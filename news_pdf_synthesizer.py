@@ -266,30 +266,44 @@ class DailyNewsPDFSynthesizer:
                 score += 3
         return score
 
+    def _extract_body_from_html(self, html_bytes_or_str) -> str:
+        soup = BeautifulSoup(html_bytes_or_str, "html.parser")
+        for junk in soup.find_all(['script', 'style', 'nav', 'footer', 'aside', 'header']):
+            junk.decompose()
+
+        container = (
+            soup.find('article') or
+            soup.find('div', class_='articlebodycontent') or
+            soup.find('div', class_='content-body') or
+            soup.find('div', class_='story-element') or
+            soup.find('div', class_='content-data') or
+            soup.find('div', id='article-body')
+        )
+        if container:
+            paras = [p.get_text().strip() for p in container.find_all('p') if len(p.get_text().strip()) > 35]
+            if paras:
+                return " ".join(paras[:3])
+        return ""
+
     def fetch_article_body(self, url: str) -> str:
-        """Fetch real article paragraph content from web page"""
+        """Fetch real article paragraph content, falling back to local Chromium if blocked."""
         if not url or not url.startswith("http"):
             return ""
         try:
             r = requests.get(url, headers=self.headers, timeout=6)
             if r.status_code == 200:
-                soup = BeautifulSoup(r.content, "html.parser")
-                for junk in soup.find_all(['script', 'style', 'nav', 'footer', 'aside', 'header']):
-                    junk.decompose()
-                
-                # Try standard news article containers
-                container = (
-                    soup.find('article') or
-                    soup.find('div', class_='articlebodycontent') or
-                    soup.find('div', class_='content-body') or
-                    soup.find('div', class_='story-element') or
-                    soup.find('div', class_='content-data') or
-                    soup.find('div', id='article-body')
-                )
-                if container:
-                    paras = [p.get_text().strip() for p in container.find_all('p') if len(p.get_text().strip()) > 35]
-                    if paras:
-                        return " ".join(paras[:3])
+                text = self._extract_body_from_html(r.content)
+                if text:
+                    return text
+        except Exception:
+            pass
+
+        # Fallback to local Chromium browser to bypass HTTP/JS bot blocks
+        try:
+            from browser_agent import fetch_html_with_chromium
+            html = fetch_html_with_chromium(url, wait_ms=2000, timeout_ms=20000)
+            if html:
+                return self._extract_body_from_html(html)
         except Exception:
             pass
         return ""

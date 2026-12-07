@@ -91,6 +91,22 @@ class BaseAdapter:
     def fetch_items(self) -> List[Dict[str, Any]]:
         raise NotImplementedError
 
+    def _get_soup(self, url: str) -> Optional[BeautifulSoup]:
+        """Fetch URL via HTTP requests, falling back to local Chromium if blocked or failed."""
+        try:
+            r = self.session.get(url, timeout=12, verify=False)
+            if r.status_code == 200 and r.text and len(r.text) > 200:
+                return BeautifulSoup(r.text, "html.parser")
+            logger.warning(f"{self.name} HTTP {r.status_code} for {url}, trying local Chromium fallback...")
+        except Exception as e:
+            logger.warning(f"{self.name} HTTP error ({e}) for {url}, trying local Chromium fallback...")
+
+        from browser_agent import fetch_html_with_chromium
+        html = fetch_html_with_chromium(url)
+        if html:
+            return BeautifulSoup(html, "html.parser")
+        return None
+
 
 class KPSCAdapter(BaseAdapter):
     """Scrapes official Karnataka Public Service Commission portal"""
@@ -100,12 +116,10 @@ class KPSCAdapter(BaseAdapter):
     def fetch_items(self) -> List[Dict[str, Any]]:
         items = []
         try:
-            r = self.session.get(self.base_url, timeout=12, verify=False)
-            if r.status_code != 200:
-                logger.warning(f"KPSC returned status {r.status_code}")
+            soup = self._get_soup(self.base_url)
+            if not soup:
                 return items
 
-            soup = BeautifulSoup(r.text, "html.parser")
             for a in soup.find_all("a"):
                 title = a.get_text(strip=True)
                 href = a.get("href", "")
@@ -122,8 +136,6 @@ class KPSCAdapter(BaseAdapter):
                         "url": full_url,
                         "source_page": self.base_url
                     })
-        except requests.exceptions.Timeout:
-            logger.warning("KPSC connection timed out (portal may be slow or firewall blocking non-Indian cloud IPs). Skipping this cycle.")
         except Exception as e:
             logger.warning(f"KPSC adapter error: {e}")
         return items
@@ -137,12 +149,10 @@ class KEAAdapter(BaseAdapter):
     def fetch_items(self) -> List[Dict[str, Any]]:
         items = []
         try:
-            r = self.session.get(self.base_url, timeout=12, verify=False)
-            if r.status_code != 200:
-                logger.warning(f"KEA returned status {r.status_code}")
+            soup = self._get_soup(self.base_url)
+            if not soup:
                 return items
 
-            soup = BeautifulSoup(r.text, "html.parser")
             for a in soup.find_all("a"):
                 title = a.get_text(strip=True)
                 href = a.get("href", "")
@@ -159,8 +169,6 @@ class KEAAdapter(BaseAdapter):
                         "url": full_url,
                         "source_page": self.base_url
                     })
-        except requests.exceptions.Timeout:
-            logger.warning("KEA connection timed out (portal may be slow or firewall blocking non-Indian cloud IPs). Skipping this cycle.")
         except Exception as e:
             logger.warning(f"KEA adapter error: {e}")
         return items
@@ -174,12 +182,10 @@ class UPSCAdapter(BaseAdapter):
     def fetch_items(self) -> List[Dict[str, Any]]:
         items = []
         try:
-            r = self.session.get(self.base_url, timeout=12, verify=False)
-            if r.status_code != 200:
-                logger.warning(f"UPSC returned status {r.status_code}")
+            soup = self._get_soup(self.base_url)
+            if not soup:
                 return items
 
-            soup = BeautifulSoup(r.text, "html.parser")
             for a in soup.find_all("a"):
                 title = a.get_text(strip=True)
                 href = a.get("href", "")
@@ -452,6 +458,26 @@ class ExamNotificationMonitor:
         self.save_registry(registry)
         print(f"\n✅ Scan complete. {len(new_items)} new exam notifications queued for approval.")
         return new_items
+
+    def search_with_browser(self, query: str) -> Optional[str]:
+        """
+        Uses free local Browser('chromium') via browser-use to search official exam portals
+        like a human when direct scraping is insufficient or deeper navigation is needed.
+        """
+        from browser_agent import run_browser_use_task
+
+        task = (
+            f"Visit https://kpsc.karnataka.gov.in/en and https://cetonline.karnataka.gov.in/kea/ "
+            f"to search for official notifications, selection lists, or cut-off lists related to '{query}'. "
+            f"Return the exact titles and PDF URLs found."
+        )
+        return run_browser_use_task(
+            task=task,
+            allowed_domains=["kpsc.karnataka.gov.in", "demo.karnataka.gov.in", "cetonline.karnataka.gov.in", "upsc.gov.in"],
+            max_steps=15,
+            timeout=150,
+            headless=True,
+        )
 
     # ════════════════════════════════════════════════════
     # STEP: SEND TO ADMIN PERSONALLY (APPROVAL GATE)
