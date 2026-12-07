@@ -6,6 +6,8 @@ on:
     - cron: '0 1 * * *'
     # 08:30 AM IST = 03:00 UTC (Daily 360° Issue Dossier)
     - cron: '0 3 * * *'
+    # 09:00 AM IST = 03:30 UTC (Download & Post All Kannada ePapers)
+    - cron: '30 3 * * *'
     # 11:00 AM IST = 05:30 UTC (Exam Notification Scan)
     - cron: '30 5 * * *'
     # 01:00 PM IST = 07:30 UTC (Prelims Quiz Drill)
@@ -32,6 +34,7 @@ on:
           - auto
           - kickoff
           - dossier
+          - kannada-epapers
           - drill
           - prep
           - broadcast

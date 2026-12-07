@@ -74,6 +74,7 @@ MAX_RETRIES = 3  # Maximum retry attempts
 
 MORNING_KICKOFF_TIME = "06:30"     # Mindset, Targets, Inspiration
 DAILY_DOSSIER_TIME = "08:30"       # 360° Issue Dossier (Syllabus deep dive)
+KANNADA_EPAPERS_TIME = "09:00"     # Daily Kannada ePapers from dailyepaper.in
 PRELIMS_DRILL_TIME = "13:00"       # 3 High-Yield Interactive Quiz Polls
 NEWSPAPER_PREP_TIME = "17:15"      # Daily The Hindu & Prajavani PDFs ready & sent to admin for approval
 NEWSPAPER_BROADCAST_TIME = "18:35" # Broadcast confirmed PDFs to group at 6:35 PM IST

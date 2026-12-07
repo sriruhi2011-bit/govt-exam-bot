@@ -29,6 +29,18 @@ EPAPER_PAGE_URLS = {
     "the_hindu_analysis": "https://dailyepaper.in/the-hindu-analysis-free-download-in-pdf-2026/",
 }
 
+KANNADA_EPAPER_LIST_URL = "https://dailyepaper.in/kannad-newspapers/"
+
+DEFAULT_KANNADA_EPAPERS = {
+    "Kannada Prabha": "https://dailyepaper.in/kannada-prabha-epaper-free-download-2026/",
+    "Prajavani": "https://dailyepaper.in/prajavani-epaper-free-download-2026/",
+    "Udayavani": "https://dailyepaper.in/udayavani-epaper-free-download-2026/",
+    "Vijay Karnataka": "https://dailyepaper.in/vijay-karnataka-epaper-free-download-2026/",
+    "Suddi Moola": "https://dailyepaper.in/suddi-moola-epaper-free-download-2026/",
+    "Vartha Bharati": "https://dailyepaper.in/vartha-bharati-epaper-free-download-2026/",
+    "Vishwavani": "https://dailyepaper.in/vishwavani-epaper-free-download-2026/",
+}
+
 
 class EPaperFetcher:
     def __init__(self):
@@ -69,12 +81,12 @@ class EPaperFetcher:
             dt.strftime("%d/%m/%Y").lower(),
         ]
 
-    def find_drive_link_for_today(self, source_key: str) -> Tuple[Optional[str], Optional[str]]:
+    def find_drive_link_for_today(self, source_key: str, custom_url: str = None) -> Tuple[Optional[str], Optional[str]]:
         """
-        Inspect dailyepaper.in page for source_key and return (drive_file_id, matched_label)
-        if today's (IST) PDF link is published.
+        Inspect dailyepaper.in page for source_key (or custom_url) and return
+        (drive_file_id, matched_label) if today's (IST) PDF link is published.
         """
-        page_url = EPAPER_PAGE_URLS.get(source_key)
+        page_url = custom_url or EPAPER_PAGE_URLS.get(source_key)
         if not page_url:
             return None, None
 
@@ -286,6 +298,62 @@ EPAPER TEXT:
 
         source_label = "Prajavani" if source_key == "prajavani" else "The Hindu Analysis"
         return self.extract_articles_from_pdf(pdf_path, source_label, max_articles=max_articles)
+
+    def discover_kannada_epaper_pages(self) -> Dict[str, str]:
+        """Discover all Kannada ePaper pages listed on dailyepaper.in/kannad-newspapers/."""
+        discovered: Dict[str, str] = {}
+        try:
+            html = self._get_page_html(KANNADA_EPAPER_LIST_URL)
+            if html:
+                soup = BeautifulSoup(html, "html.parser")
+                for a in soup.find_all("a", href=True):
+                    href = a["href"].strip()
+                    txt = a.get_text(" ", strip=True).lower()
+                    if not href.startswith("https://dailyepaper.in/"):
+                        continue
+                    slug = href.rstrip("/").split("/")[-1].lower()
+                    if "download" in txt and ("epaper" in slug or "newspaper" in slug):
+                        if any(skip in href for skip in ["/english-", "/hindi-", "/tamil-", "/telugu-", "/marathi-", "/punjabi-", "/odia-", "/malyalam-", "/bengali-", "/gujrati-", "/assam-", "/urdu-", "/kannad-"]):
+                            continue
+                        name_part = slug.split("-epaper")[0].replace("-", " ").title()
+                        if name_part and href not in discovered.values():
+                            discovered[name_part] = href
+        except Exception as e:
+            logger.warning(f"Failed discovering Kannada ePapers list: {e}")
+
+        if not discovered:
+            return dict(DEFAULT_KANNADA_EPAPERS)
+        return discovered
+
+    def download_all_kannada_epapers(self) -> List[Dict[str, str]]:
+        """
+        Download today's (IST) PDFs for all available Kannada newspapers on dailyepaper.in.
+        Returns a list of dicts: [{'name': ..., 'pdf_path': ...}, ...].
+        """
+        pages = self.discover_kannada_epaper_pages()
+        today_str = self.get_ist_now().strftime("%Y-%m-%d")
+        downloaded: List[Dict[str, str]] = []
+
+        for paper_name, page_url in pages.items():
+            try:
+                file_id, _ = self.find_drive_link_for_today(paper_name, custom_url=page_url)
+                if not file_id:
+                    logger.info(f"Today's {paper_name} ePaper not yet posted on dailyepaper.in.")
+                    continue
+
+                safe_name = re.sub(r"[^a-zA-Z0-9]+", "_", paper_name).strip("_")
+                pdf_path = os.path.join(EPAPER_DIR, f"{safe_name}_{today_str}.pdf")
+
+                if os.path.exists(pdf_path) and os.path.getsize(pdf_path) > 10000:
+                    downloaded.append({"name": paper_name, "pdf_path": pdf_path})
+                    continue
+
+                if self.download_drive_pdf(file_id, pdf_path):
+                    downloaded.append({"name": paper_name, "pdf_path": pdf_path})
+            except Exception as e:
+                logger.warning(f"Error downloading {paper_name} ePaper: {e}")
+
+        return downloaded
 
 
 def source_key_from_name(name: str) -> str:

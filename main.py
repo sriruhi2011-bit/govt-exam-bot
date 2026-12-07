@@ -35,6 +35,7 @@ from config.settings import (
     DATA_DIR,
     MORNING_KICKOFF_TIME,
     DAILY_DOSSIER_TIME,
+    KANNADA_EPAPERS_TIME,
     PRELIMS_DRILL_TIME,
     NEWSPAPER_PREP_TIME,
     NEWSPAPER_BROADCAST_TIME,
@@ -460,6 +461,53 @@ def job_newspaper_broadcast(force: bool = False):
         mark_done('newspaper_prep')
 
 
+def job_kannada_epapers(force: bool = False):
+    """09:00 AM IST - Download all Kannada ePapers from dailyepaper.in and post to Telegram channel"""
+    if not force and not is_within_time_window("08:45", "11:30"):
+        msg = f"Kannada ePapers dropped: current IST time ({get_ist_time()}) is outside allowed window (08:45 - 11:30)."
+        logger.warning(msg)
+        print(f"⚠️ {msg}")
+        return
+
+    if is_done_today('kannada_epapers') and not force:
+        print('Kannada ePapers already posted today! Skipping.')
+        return
+
+    print("\n" + "=" * 55)
+    print("   📰 09:00 AM PIPELINE: KANNADA EPAPERS (dailyepaper.in)")
+    print("=" * 55)
+
+    from epaper_fetcher import EPaperFetcher
+    fetcher = EPaperFetcher()
+    poster = TelegramPoster()
+    today_str = get_ist_date()
+
+    papers = fetcher.download_all_kannada_epapers()
+    if not papers:
+        print("   No Kannada ePapers available for today yet.")
+        return
+
+    sent_count = 0
+    max_tg_bytes = 49 * 1024 * 1024  # Telegram Bot API 50 MB document limit
+    for p in papers:
+        pdf_path = p["pdf_path"]
+        name = p["name"]
+        size_bytes = os.path.getsize(pdf_path)
+        if size_bytes > max_tg_bytes:
+            logger.warning(f"Skipping {name} ({size_bytes} bytes): exceeds Telegram 50 MB bot upload limit.")
+            continue
+
+        caption = f"📰 <b>{name} — ಇಂದಿನ ದಿನಪತ್ರಿಕೆ (ePaper)</b>\n📅 Date: {today_str}"
+        print(f"   Posting {name} ePaper to {CHANNEL_ID}...")
+        ok = run_async(poster.send_document(pdf_path, caption=caption, target_channel=CHANNEL_ID))
+        if ok:
+            sent_count += 1
+
+    if sent_count > 0:
+        mark_done('kannada_epapers')
+        print(f"   DONE: Posted {sent_count}/{len(papers)} Kannada ePapers to Telegram!")
+
+
 # ════════════════════════════════════════════════════
 #  SCHEDULING & AUTOMATION
 # ════════════════════════════════════════════════════
@@ -471,6 +519,7 @@ def check_missed_jobs(quiet=False):
     jobs = [
         ("morning_kickoff", MORNING_KICKOFF_TIME, job_morning_kickoff),
         ("daily_dossier", DAILY_DOSSIER_TIME, job_daily_dossier),
+        ("kannada_epapers", KANNADA_EPAPERS_TIME, job_kannada_epapers),
         ("prelims_drill", PRELIMS_DRILL_TIME, job_prelims_drill),
         ("newspaper_prep", NEWSPAPER_PREP_TIME, job_newspaper_prep),
         ("newspaper_broadcast", NEWSPAPER_BROADCAST_TIME, job_newspaper_broadcast),
@@ -500,6 +549,7 @@ def start():
     print("=" * 60)
     print(f"   Morning Kickoff:          {MORNING_KICKOFF_TIME} IST")
     print(f"   Daily 360° Dossier:       {DAILY_DOSSIER_TIME} IST")
+    print(f"   Kannada ePapers:          {KANNADA_EPAPERS_TIME} IST")
     print(f"   Prelims Quiz Drill:       {PRELIMS_DRILL_TIME} IST")
     print(f"   PDF Prep (Admin Approval):{NEWSPAPER_PREP_TIME} IST (Ready before 5:30 PM)")
     print(f"   PDF Public Broadcast:     {NEWSPAPER_BROADCAST_TIME} IST (6:35 PM)")
@@ -511,6 +561,7 @@ def start():
     # Schedule daily jobs in local time
     schedule.every().day.at(get_local_time_for_ist(MORNING_KICKOFF_TIME)).do(job_morning_kickoff)
     schedule.every().day.at(get_local_time_for_ist(DAILY_DOSSIER_TIME)).do(job_daily_dossier)
+    schedule.every().day.at(get_local_time_for_ist(KANNADA_EPAPERS_TIME)).do(job_kannada_epapers)
     schedule.every().day.at(get_local_time_for_ist(PRELIMS_DRILL_TIME)).do(job_prelims_drill)
     schedule.every().day.at(get_local_time_for_ist(NEWSPAPER_PREP_TIME)).do(job_newspaper_prep)
     schedule.every().day.at(get_local_time_for_ist(NEWSPAPER_BROADCAST_TIME)).do(job_newspaper_broadcast)
@@ -553,8 +604,10 @@ def run_current_time_job():
 
     if 330 <= total_minutes < 480:  # 05:30 - 08:00 IST: Morning Kickoff
         job_morning_kickoff()
-    elif 480 <= total_minutes < 690:  # 08:00 - 11:30 IST: Daily 360 Dossier
+    elif 480 <= total_minutes < 690:  # 08:00 - 11:30 IST: Daily 360 Dossier & 09:00 AM Kannada ePapers
         job_daily_dossier()
+        if total_minutes >= 535:  # From 08:55 AM IST onwards
+            job_kannada_epapers()
     elif 690 <= total_minutes < 990:  # 11:30 - 16:30 IST: Prelims Drill
         job_prelims_drill()
     elif 990 <= total_minutes < 1080:  # 16:30 - 18:00 IST: Newspaper PDFs Prep & Send to Admin
@@ -647,6 +700,8 @@ if __name__ == '__main__':
         NotificationApprovalManager().list_notifications()
     elif command in ['broadcast', 'post-pdf']:
         job_newspaper_broadcast(force=force)
+    elif command in ['kannada-epapers', 'epapers', 'kannada-epaper']:
+        job_kannada_epapers(force=force)
     elif command == 'start':
         start()
     elif command == 'reset':
