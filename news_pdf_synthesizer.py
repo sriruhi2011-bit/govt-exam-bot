@@ -124,11 +124,13 @@ class NewsDeduplicator:
         self.history = self._load_history()
 
     def _normalize_url(self, url: str) -> str:
-        """Strip tracking parameters, anchors, and trailing slashes"""
+        """Strip tracking parameters and trailing slashes (preserve ePaper item/page anchors)"""
         if not url:
             return ""
-        clean = url.split("?")[0].split("#")[0].rstrip("/").lower()
-        return clean
+        base = url.split("?")[0]
+        if "#item-" in base or re.search(r"#p\d+-\d+$", base):
+            return base.rstrip("/").lower()
+        return base.split("#")[0].rstrip("/").lower()
 
     def _extract_keywords(self, text: str) -> set:
         """Extract significant content tokens of length >= 3, minus stopwords"""
@@ -308,10 +310,10 @@ class DailyNewsPDFSynthesizer:
             pass
         return ""
 
-    def fetch_24h_news(self, source_type: str = "hindu", max_articles: int = 8) -> List[Dict[str, Any]]:
+    def fetch_24h_news(self, source_type: str = "hindu", max_articles: Optional[int] = None) -> List[Dict[str, Any]]:
         """
-        Scrapes news feeds and strictly retrieves articles published
-        within the last 24 hours.
+        Scrapes news feeds and retrieves all exam-relevant articles published
+        within the last 24 hours (no artificial 8/12 limit).
         """
         now_ts = time.time()
         cutoff_24h = now_ts - 24 * 3600
@@ -383,7 +385,16 @@ class DailyNewsPDFSynthesizer:
 
         # Sort primarily by exam relevance score, secondarily by recency
         unique_articles.sort(key=lambda x: (x["score"], x["published_ts"]), reverse=True)
-        selected = unique_articles[:max_articles]
+
+        if max_articles is not None:
+            selected = unique_articles[:max_articles]
+        else:
+            # Include all articles that match exam keywords (score > 0); ensure at least 12 if few matched
+            exam_matched = [a for a in unique_articles if a["score"] > 0]
+            if len(exam_matched) >= 12:
+                selected = exam_matched
+            else:
+                selected = unique_articles[:max(12, len(exam_matched))]
 
         # Ensure each selected article has sufficient summary text
         for a in selected:
@@ -404,7 +415,7 @@ class DailyNewsPDFSynthesizer:
         logger.info(f"Retrieved {len(selected)} unique 24-hour articles for {source_type.upper()}")
         return selected
 
-    def _fetch_epaper_articles(self, source_key: str, max_articles: int = 8) -> List[Dict[str, Any]]:
+    def _fetch_epaper_articles(self, source_key: str, max_articles: Optional[int] = None) -> List[Dict[str, Any]]:
         """Try fetching today's ePaper PDF articles from dailyepaper.in and deduplicate them."""
         try:
             from epaper_fetcher import EPaperFetcher
@@ -412,7 +423,7 @@ class DailyNewsPDFSynthesizer:
             filtered = []
             for art in ep_articles:
                 is_dup, _ = self.dedup.is_duplicate(art.get("title", ""), art.get("link", ""))
-                if not is_dup:
+                if not is_dup and self.is_exam_relevant(art.get("title", ""), art.get("summary", "")):
                     self.dedup.record_selection(art)
                     filtered.append(art)
             return filtered
@@ -423,12 +434,11 @@ class DailyNewsPDFSynthesizer:
     def synthesize_the_hindu_content(self, date_str: str) -> Dict[str, Any]:
         """
         Dynamically synthesizes 'The Hindu' Nordic Amber bilingual digest
-        from today's dailyepaper.in PDF (if available) + last 24h RSS news.
+        from today's dailyepaper.in PDF (if available) + all exam-relevant 24h RSS news.
         """
-        articles = self._fetch_epaper_articles("the_hindu_analysis", max_articles=8)
-        if len(articles) < 8:
-            rss_articles = self.fetch_24h_news(source_type="hindu", max_articles=8 - len(articles))
-            articles.extend(rss_articles)
+        articles = self._fetch_epaper_articles("the_hindu_analysis", max_articles=None)
+        rss_articles = self.fetch_24h_news(source_type="hindu", max_articles=None)
+        articles.extend(rss_articles)
 
         # Fallback to general feeds if fewer than 4 articles found
         if len(articles) < 4:
@@ -480,12 +490,11 @@ class DailyNewsPDFSynthesizer:
     def synthesize_prajavani_content(self, date_str: str) -> Dict[str, Any]:
         """
         Dynamically synthesizes 'Prajavani' KPSC Royal Crimson bilingual digest
-        from today's dailyepaper.in PDF (if available) + last 24h RSS news.
+        from today's dailyepaper.in PDF (if available) + all exam-relevant 24h RSS news.
         """
-        articles = self._fetch_epaper_articles("prajavani", max_articles=8)
-        if len(articles) < 8:
-            rss_articles = self.fetch_24h_news(source_type="prajavani", max_articles=8 - len(articles))
-            articles.extend(rss_articles)
+        articles = self._fetch_epaper_articles("prajavani", max_articles=None)
+        rss_articles = self.fetch_24h_news(source_type="prajavani", max_articles=None)
+        articles.extend(rss_articles)
 
         en_topics = []
         kn_topics = []
@@ -596,13 +605,13 @@ Respond ONLY in valid JSON:
         return self._prajavani_fallback(title, summary, is_kannada, source)
 
     def _generate_mcqs_for_articles(self, articles: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Generates 4 high-yield statement MCQs based on today's articles"""
-        topics_summary = "\n".join([f"- {a['title']}" for a in articles[:4]])
+        """Generates 15 high-yield statement MCQs based on today's articles (with 15-item fallback bank)"""
+        topics_summary = "\n".join([f"- {a['title']}" for a in articles[:15]])
 
-        prompt_en = f"""Create 4 UPSC Prelims standard multi-statement MCQs based on these topics:
+        prompt_en = f"""Create 15 UPSC Prelims standard multi-statement MCQs based on these topics:
 {topics_summary}
 
-Respond ONLY in valid JSON array of 4 items:
+Respond ONLY in valid JSON array of 15 items:
 [
   {{
     "topic": "Topic Name",
@@ -617,61 +626,225 @@ Respond ONLY in valid JSON array of 4 items:
 ]"""
 
         en_mcqs = []
-        response_en = self.ai.query_cached(prompt_en, temperature=0.2, max_tokens=1000)
+        response_en = self.ai.query_cached(prompt_en, temperature=0.2, max_tokens=3200)
         if response_en:
             try:
                 data = self.ai.extract_json(response_en)
                 if isinstance(data, list) and len(data) > 0:
-                    en_mcqs = data
+                    en_mcqs = data[:15]
             except Exception:
                 pass
 
-        if not en_mcqs:
-            en_mcqs = [
-                {
-                    "topic": "Constitutional Safeguards & Law",
-                    "statements": [
-                        "Article 32 provides the right to constitutional remedies for the enforcement of Fundamental Rights.",
-                        "The Supreme Court has exclusive jurisdiction to issue writs solely under Article 226."
-                    ],
-                    "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
-                    "answer": "(a)",
-                    "explanation": "Statement 2 is incorrect because Article 226 confers writ jurisdiction on the High Courts, while Article 32 empowers the Supreme Court."
-                },
-                {
-                    "topic": "Inter-State Water Dispute Adjudication",
-                    "statements": [
-                        "Under Article 262, Parliament may by law provide for the adjudication of any dispute regarding inter-state waters.",
-                        "The jurisdiction of the Supreme Court can be statutorily excluded in inter-state river water disputes."
-                    ],
-                    "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
-                    "answer": "(c)",
-                    "explanation": "Both statements are correct under Article 262 and the Inter-State River Water Disputes Act 1956."
-                }
-            ]
+        fallback_bank = [
+            {
+                "topic": "Constitutional Safeguards & Writs",
+                "statements": [
+                    "Article 32 provides the right to constitutional remedies for the enforcement of Fundamental Rights.",
+                    "The Supreme Court has exclusive jurisdiction to issue writs solely under Article 226."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect because Article 226 confers writ jurisdiction on the High Courts, while Article 32 empowers the Supreme Court."
+            },
+            {
+                "topic": "Inter-State Water Dispute Adjudication",
+                "statements": [
+                    "Under Article 262, Parliament may by law provide for the adjudication of any dispute regarding inter-state waters.",
+                    "The jurisdiction of the Supreme Court can be statutorily excluded in inter-state river water disputes."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(c)",
+                "explanation": "Both statements are correct under Article 262 and the Inter-State River Water Disputes Act 1956."
+            },
+            {
+                "topic": "Flexible Inflation Targeting (FIT)",
+                "statements": [
+                    "The Monetary Policy Committee (MPC) is a statutory body constituted under the RBI Act, 1934.",
+                    "The Governor of the RBI has an absolute veto power over MPC interest rate decisions."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: the RBI Governor has a casting vote in case of a tie, not an absolute veto."
+            },
+            {
+                "topic": "Election Commission of India",
+                "statements": [
+                    "Article 324 vests the superintendence, direction, and control of elections in the Election Commission.",
+                    "The Representation of the People Act, 1950 governs the conduct of elections and disqualification of MPs."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: RP Act 1950 covers electoral rolls and delimitation, while RP Act 1951 governs conduct of elections and disqualifications."
+            },
+            {
+                "topic": "Constitutional Amendments (Article 368)",
+                "statements": [
+                    "Every Constitutional Amendment Bill requires ratification by at least half of the State Legislatures.",
+                    "A Constitutional Amendment Bill can be introduced in either House of Parliament without prior presidential recommendation."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(b)",
+                "explanation": "Statement 1 is incorrect: only amendments affecting federal provisions listed in the proviso to Art 368(2) require State ratification."
+            },
+            {
+                "topic": "Comptroller and Auditor General (CAG)",
+                "statements": [
+                    "Under Article 151, CAG audit reports on Union accounts are submitted to the President.",
+                    "The Public Accounts Committee (PAC) examines CAG audit reports laid before Parliament."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(c)",
+                "explanation": "Both statements are correct. CAG submits reports to the President, who causes them to be laid before Parliament, where PAC examines them."
+            },
+            {
+                "topic": "Fifth and Sixth Schedules",
+                "statements": [
+                    "The Sixth Schedule applies to tribal areas in Assam, Meghalaya, Tripura, and Mizoram.",
+                    "Autonomous District Councils under the Sixth Schedule have no legislative or judicial powers."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: ADCs under the Sixth Schedule enjoy significant legislative, executive, and judicial powers."
+            },
+            {
+                "topic": "POSH Act & Workplace Safeguards",
+                "statements": [
+                    "Under the Sexual Harassment of Women at Workplace Act, 2013, every employer with 10 or more workers must constitute an Internal Committee.",
+                    "The Act applies exclusively to government offices and excludes the unorganized sector."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: the POSH Act covers public, private, and unorganized sectors (via Local Committees at district level)."
+            },
+            {
+                "topic": "Climate Finance & UNFCCC",
+                "statements": [
+                    "The Paris Agreement's Global Stocktake (GST) takes place every five years under Article 14.",
+                    "India's Panchamrit pledges are legally binding international treaty obligations under the Kyoto Protocol."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: Panchamrit targets are nationally announced commitments (NDCs/long-term strategy), not Kyoto Protocol obligations."
+            },
+            {
+                "topic": "Prevention of Money Laundering Act (PMLA)",
+                "statements": [
+                    "The Enforcement Directorate (ED) is empowered to attach property involved in money laundering under PMLA, 2002.",
+                    "Offences under PMLA are non-cognizable and bailable by default without exception."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: Section 45 of PMLA imposes stringent twin conditions for bail, and offences are cognizable."
+            },
+            {
+                "topic": "Wildlife Protection & Biosphere Reserves",
+                "statements": [
+                    "The Nilgiri Biosphere Reserve was the first biosphere reserve established in India.",
+                    "The National Tiger Conservation Authority (NTCA) is a statutory body under the Environment (Protection) Act, 1986."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: NTCA is a statutory body constituted under the Wildlife (Protection) Act, 1972 (2006 amendment)."
+            },
+            {
+                "topic": "Metro Rail Governance & Safety",
+                "statements": [
+                    "The Commissioner of Metro Railway Safety (CMRS) functions under the Ministry of Civil Aviation.",
+                    "Bangalore Metro Rail Corporation Ltd (BMRCL) is a 50:50 joint venture between the Centre and Karnataka."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(c)",
+                "explanation": "Both statements are correct. CMRS operates under the Ministry of Civil Aviation for independent safety oversight."
+            },
+            {
+                "topic": "Anti-Terror Legislation (UAPA)",
+                "statements": [
+                    "The 2019 amendment to UAPA empowers the Central Government to designate individuals as terrorists.",
+                    "The National Investigation Agency (NIA) requires prior State Government consent to investigate scheduled UAPA offences."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: unlike the CBI under DSPE Act, the NIA has concurrent pan-India jurisdiction for scheduled offences."
+            },
+            {
+                "topic": "Governor's Assent to State Bills",
+                "statements": [
+                    "Under Article 200, if a non-Money Bill is returned by the Governor and repassed by the Legislature, the Governor must give assent.",
+                    "Article 200 prescribes a mandatory 30-day time limit for the Governor to act on every Bill."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: Article 200 uses the phrase 'as soon as possible' without a fixed 30-day deadline."
+            },
+            {
+                "topic": "Panchayati Raj & Urban Local Bodies",
+                "statements": [
+                    "Article 243K vests the conduct of Panchayat elections in the State Election Commission.",
+                    "A State Election Commissioner can be removed by the Governor without any judicial procedure."
+                ],
+                "options": "(a) 1 only  (b) 2 only  (c) Both 1 and 2  (d) Neither 1 nor 2",
+                "answer": "(a)",
+                "explanation": "Statement 2 is incorrect: a State Election Commissioner can only be removed in like manner and on the same grounds as a High Court Judge."
+            }
+        ]
+
+        if len(en_mcqs) < 15:
+            existing_topics = {q.get("topic", "").lower() for q in en_mcqs}
+            for item in fallback_bank:
+                if len(en_mcqs) >= 15:
+                    break
+                if item["topic"].lower() not in existing_topics:
+                    en_mcqs.append(item)
 
         kn_mcqs = []
-        for q in en_mcqs:
+        for q in en_mcqs[:15]:
             kn_mcqs.append({
                 "topic": self._to_kannada_topic(q["topic"]),
                 "statements": [
-                    f"{s} (ಕನ್ನಡ ವಿವರಣೆ)" for s in q.get("statements", [])
+                    f"{s}" for s in q.get("statements", [])
                 ],
                 "options": "(A) 1 ಮಾತ್ರ  (B) 2 ಮಾತ್ರ  (C) 1 ಮತ್ತು 2 ಎರಡೂ  (D) ಯಾವುದೂ ಅಲ್ಲ",
                 "answer": q.get("answer", "(A)").upper().replace("(", "").replace(")", ""),
                 "explanation": f"{q.get('explanation', '')}"
             })
 
-        return en_mcqs, kn_mcqs
+        return en_mcqs[:15], kn_mcqs[:15]
 
     def _generate_kpsc_mcqs(self, articles: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-        """Generates 4 KPSC format MCQs with 4 options (A, B, C, D)"""
-        en_mcqs = [
+        """Generates 15 KPSC format MCQs with 4 options (A, B, C, D) from today's news + KPSC bank"""
+        topics_summary = "\n".join([f"- {a['title']}" for a in articles[:15]])
+        prompt_en = f"""Create 15 KPSC (KAS/PSI/FDA) exam standard MCQs based on these topics:
+{topics_summary}
+
+Respond ONLY in valid JSON array of 15 items:
+[
+  {{
+    "question": "Clear question stem",
+    "statements": ["Statement 1", "Statement 2"],
+    "opt_a": "1 only",
+    "opt_b": "2 only",
+    "opt_c": "Both 1 and 2",
+    "opt_d": "Neither 1 nor 2",
+    "answer": "C",
+    "explanation": "Clear explanation"
+  }}
+]"""
+        en_mcqs = []
+        response_en = self.ai.query_cached(prompt_en, temperature=0.2, max_tokens=3200)
+        if response_en:
+            try:
+                data = self.ai.extract_json(response_en)
+                if isinstance(data, list) and len(data) > 0:
+                    en_mcqs = data[:15]
+            except Exception:
+                pass
+
+        en_fallback = [
             {
                 "question": "Which statutory commission is established in Karnataka under the Karnataka Lokayukta Act, 1984, to investigate corruption among public servants?",
                 "statements": [
                     "The Lokayukta is headed by a retired Judge of the Supreme Court or a retired Chief Justice of a High Court.",
-                    "The recommendations of the Lokayukta on administrative action are non-binding advisory reports."
+                    "The recommendations of the Lokayukta on administrative action are advisory reports submitted to the competent authority."
                 ],
                 "opt_a": "1 only",
                 "opt_b": "2 only",
@@ -689,15 +862,166 @@ Respond ONLY in valid JSON array of 4 items:
                 "opt_d": "High Court Chief Justice",
                 "answer": "A",
                 "explanation": "The 2019 amendment to the UAPA Act empowers the Central Government to designate individuals as terrorists under Section 35."
+            },
+            {
+                "question": "With reference to the Karnataka State Public Service Commission (KPSC), consider the following statements:",
+                "statements": [
+                    "The Chairman and Members of KPSC are appointed by the Governor of Karnataka.",
+                    "They can be removed from office by the Governor on grounds of misbehaviour."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "A",
+                "explanation": "Statement 2 is incorrect: under Article 317, State PSC members are appointed by the Governor but can ONLY be removed by the President."
+            },
+            {
+                "question": "Consider the following statements regarding the Mekedatu Balancing Reservoir Project:",
+                "statements": [
+                    "It is proposed near the confluence of the Cauvery and Arkavathi rivers.",
+                    "Its primary objectives include drinking water supply to Bengaluru and hydroelectric power generation."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "C",
+                "explanation": "Both statements are correct. Mekedatu is located near Kanakapura at the Cauvery-Arkavathi confluence."
+            },
+            {
+                "question": "Which of the following is/are among the 5 Tiger Reserves of Karnataka?",
+                "statements": [
+                    "Bandipur and Nagarahole",
+                    "Kali (Anshi-Dandeli) and Bhadra"
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "C",
+                "explanation": "Karnataka has 5 Tiger Reserves: Bandipur, Nagarahole, Bhadra, Kali, and Biligiri Ranganatha Temple (BRT)."
+            },
+            {
+                "question": "Under the POSH Act, 2013, every workplace employing at least how many workers must constitute an Internal Committee (IC)?",
+                "statements": [],
+                "opt_a": "5 workers",
+                "opt_b": "10 workers",
+                "opt_c": "25 workers",
+                "opt_d": "50 workers",
+                "answer": "B",
+                "explanation": "Section 4 of the POSH Act, 2013 mandates an Internal Committee at every workplace with 10 or more employees."
+            },
+            {
+                "question": "Where was India's first Primary Agricultural Credit Cooperative Society established in 1905 in Karnataka?",
+                "statements": [],
+                "opt_a": "Betageri",
+                "opt_b": "Hulakoti",
+                "opt_c": "Kanaginahal (Gadag)",
+                "opt_d": "Gangapura",
+                "answer": "C",
+                "explanation": "Established at Kanaginahal in Gadag district under the leadership of Siddanagouda Patil."
+            },
+            {
+                "question": "With reference to the Halmidi Inscription (c. 450 CE), consider the following:",
+                "statements": [
+                    "It is the oldest known Kannada-language inscription.",
+                    "It belongs to the reign of the Kadamba ruler Kakusthavarma."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "C",
+                "explanation": "Both statements are correct. The Halmidi inscription was found in Belur taluk of Hassan district."
+            },
+            {
+                "question": "Consider the following statements regarding the 97th Constitutional Amendment Act (2011):",
+                "statements": [
+                    "It inserted Article 43B into the Directive Principles of State Policy.",
+                    "In 2021, the Supreme Court struck down Part IX-B in its entirety including multi-state cooperatives."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "A",
+                "explanation": "Statement 2 is incorrect: the Supreme Court invalidated Part IX-B only for state cooperative societies, upholding it for multi-state cooperatives."
+            },
+            {
+                "question": "Under which Article of the Constitution of India are Inter-State River Water Disputes adjudicated?",
+                "statements": [],
+                "opt_a": "Article 260",
+                "opt_b": "Article 262",
+                "opt_c": "Article 263",
+                "opt_d": "Article 280",
+                "answer": "B",
+                "explanation": "Article 262 empowers Parliament to provide for adjudication of disputes relating to waters of inter-state rivers."
+            },
+            {
+                "question": "With reference to Namma Metro (BMRCL), consider the following statements:",
+                "statements": [
+                    "BMRCL is an equal 50:50 joint venture between the Government of India and the Government of Karnataka.",
+                    "Statutory safety certification for metro corridors is granted by CMRS under the Ministry of Railways."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "A",
+                "explanation": "Statement 2 is incorrect: CMRS operates under the Ministry of Civil Aviation, not the Ministry of Railways."
+            },
+            {
+                "question": "Which Article of the Indian Constitution deals with the establishment of an Inter-State Council?",
+                "statements": [],
+                "opt_a": "Article 262",
+                "opt_b": "Article 263",
+                "opt_c": "Article 275",
+                "opt_d": "Article 282",
+                "answer": "B",
+                "explanation": "Article 263 provides for the establishment of an Inter-State Council by the President to strengthen Centre-State coordination."
+            },
+            {
+                "question": "Consider the following statements regarding the Goods and Services Tax (GST) Council:",
+                "statements": [
+                    "It is a constitutional body established under Article 279A.",
+                    "The Union Finance Minister serves as the Chairperson of the GST Council."
+                ],
+                "opt_a": "1 only",
+                "opt_b": "2 only",
+                "opt_c": "Both 1 and 2",
+                "opt_d": "Neither 1 nor 2",
+                "answer": "C",
+                "explanation": "Both statements are correct. Article 279A was inserted by the 101st Constitutional Amendment Act."
+            },
+            {
+                "question": "Which committee recommended the creation of the three-tier Panchayati Raj system in India?",
+                "statements": [],
+                "opt_a": "Balwant Rai Mehta Committee",
+                "opt_b": "Ashok Mehta Committee",
+                "opt_c": "G.V.K. Rao Committee",
+                "opt_d": "L.M. Singhvi Committee",
+                "answer": "A",
+                "explanation": "The Balwant Rai Mehta Committee (1957) recommended a three-tier Panchayati Raj system (Gram, Taluk/Block, Zilla)."
+            },
+            {
+                "question": "Under Article 371J of the Constitution of India, special provisions were granted for which region of Karnataka?",
+                "statements": [],
+                "opt_a": "Coastal Karnataka",
+                "opt_b": "Old Mysuru Region",
+                "opt_c": "Kalyana-Karnataka (Hyderabad-Karnataka)",
+                "opt_d": "Malnad Region",
+                "answer": "C",
+                "explanation": "Article 371J (98th Amendment, 2012) provides special status and development board provisions for the Kalyana-Karnataka region."
             }
         ]
 
-        kn_mcqs = [
+        kn_fallback = [
             {
                 "question": "ಕರ್ನಾಟಕ ಲೋಕಾಯುಕ್ತ ಕಾಯ್ದೆ 1984ರ ಅಡಿಯಲ್ಲಿ ಸಾರ್ವಜನಿಕ ಸೇವಕರ ವಿರುದ್ಧದ ಭ್ರಷ್ಟಾಚಾರ ತನಿಖೆಗೆ ಸಂಬಂಧಿಸಿದಂತೆ ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
                 "statements": [
                     "ಲೋಕಾಯುಕ್ತರ ಹುದ್ದೆಗೆ ಸುಪ್ರೀಂ ಕೋರ್ಟ್ ನಿವೃತ್ತ ನ್ಯಾಯಾಧೀಶರು ಅಥವಾ ಹೈಕೋರ್ಟ್ ನಿವೃತ್ತ ಮುಖ್ಯ ನ್ಯಾಯಮೂರ್ತಿಗಳನ್ನು ನೇಮಿಸಲಾಗುತ್ತದೆ.",
-                    "ಲೋಕಾಯುಕ್ತರು ನೀಡುವ ತನಿಖಾ ಶಿಫಾರಸುಗಳು ಸಲಹಾ ಸ್ವರೂಪದ್ದಾಗಿರುತ್ತವೆ."
+                    "ಲೋಕಾಯುಕ್ತರು ನೀಡುವ ತನಿಖಾ ಶಿಫಾರಸುಗಳು ಸಕ್ಷಮ ಪ್ರಾಧಿಕಾರಕ್ಕೆ ಸಲಹಾ ಸ್ವರೂಪದ್ದಾಗಿರುತ್ತವೆ."
                 ],
                 "opt_a": "1 ಮಾತ್ರ",
                 "opt_b": "2 ಮಾತ್ರ",
@@ -715,10 +1039,169 @@ Respond ONLY in valid JSON array of 4 items:
                 "opt_d": "ಹೈಕೋರ್ಟ್ ಮುಖ್ಯ ನ್ಯಾಯಮೂರ್ತಿಗಳಿಗೆ",
                 "answer": "A",
                 "explanation": "2019ರ UAPA ಕಾಯ್ದೆಯ ತಿದ್ದುಪಡಿಯ ಸೆಕ್ಷನ್ 35ರ ಅಡಿ ಕೇಂದ್ರ ಸರ್ಕಾರಕ್ಕೆ ಯಾವುದೇ ವ್ಯಕ್ತಿಯನ್ನು ಭಯೋತ್ಪಾದಕನೆಂದು ಘೋಷಿಸುವ ಅಧಿಕಾರವಿದೆ."
+            },
+            {
+                "question": "ಕರ್ನಾಟಕ ಲೋಕಸೇವಾ ಆಯೋಗದ (KPSC) ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಕೆಪಿಎಸ್‌ಸಿ ಅಧ್ಯಕ್ಷರು ಮತ್ತು ಸದಸ್ಯರನ್ನು ಕರ್ನಾಟಕದ ರಾಜ್ಯಪಾಲರು ನೇಮಿಸುತ್ತಾರೆ.",
+                    "ದುರ್ನಡತೆ ಆಧಾರದ ಮೇಲೆ ರಾಜ್ಯಪಾಲರು ಅವರನ್ನು ಹುದ್ದೆಯಿಂದ ವಜಾಗೊಳಿಸಬಹುದು."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "A",
+                "explanation": "2ನೇ ಹೇಳಿಕೆ ತಪ್ಪು: ವಿಧಿ 317ರ ಅಡಿ ರಾಜ್ಯಪಾಲರು ನೇಮಿಸಿದರೂ, ವಜಾಗೊಳಿಸುವ ಅಧಿಕಾರ ರಾಷ್ಟ್ರಪತಿಗಳಿಗೆ ಮಾತ್ರವಿದೆ."
+            },
+            {
+                "question": "ಮೇಕೆದಾಟು ಸಮತೋಲನ ಜಲಾಶಯ ಯೋಜನೆಯ ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಇದು ಕಾವೇರಿ ಮತ್ತು ಅರ್ಕಾವತಿ ನದಿಗಳ ಸಂಗಮ ಸ್ಥಳದ ಬಳಿ ಪ್ರಸ್ತಾಪಿಸಲಾಗಿದೆ.",
+                    "ಬೆಂಗಳೂರಿಗೆ ಕುಡಿಯುವ ನೀರು ಮತ್ತು ಜಲವಿದ್ಯುತ್ ಉತ್ಪಾದನೆ ಇದರ ಪ್ರಮುಖ ಉದ್ದೇಶಗಳಾಗಿವೆ."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "C",
+                "explanation": "ಎರಡೂ ಹೇಳಿಕೆಗಳು ಸರಿಯಾಗಿವೆ. ಕನಕಪುರ ಬಳಿ ಕಾವೇರಿ-ಅರ್ಕಾವತಿ ಸಂಗಮದಲ್ಲಿ ಈ ಯೋಜನೆ ಪ್ರಸ್ತಾಪಿಸಲಾಗಿದೆ."
+            },
+            {
+                "question": "ಕರ್ನಾಟಕದ 5 ಹುಲಿ ಸಂರಕ್ಷಿತ ಪ್ರದೇಶಗಳಲ್ಲಿ ಈ ಕೆಳಗಿನವು ಯಾವುವು ಸೇರಿವೆ?",
+                "statements": [
+                    "ಬಂಡೀಪುರ ಮತ್ತು ನಾಗರಹೊಳೆ",
+                    "ಕಾಳಿ (ಅಂಶಿ-ದಾಂಡೇಲಿ) ಮತ್ತು ಭದ್ರಾ"
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "C",
+                "explanation": "ಕರ್ನಾಟಕದಲ್ಲಿ 5 ಹುಲಿ ಪ್ರದೇಶಗಳಿವೆ: ಬಂಡೀಪುರ, ನಾಗರಹೊಳೆ, ಭದ್ರಾ, ಕಾಳಿ ಮತ್ತು ಬಿಆರ್‌ಟಿ."
+            },
+            {
+                "question": "POSH ಕಾಯ್ದೆ 2013ರ ಅಡಿಯಲ್ಲಿ ಕನಿಷ್ಠ ಎಷ್ಟು ಉದ್ಯೋಗಿಗಳಿರುವ ಕಚೇರಿಯಲ್ಲಿ ಆಂತರಿಕ ಸಮಿತಿ (IC) ರಚಿಸುವುದು ಕಡ್ಡಾಯವಾಗಿದೆ?",
+                "statements": [],
+                "opt_a": "5 ಉದ್ಯೋಗಿಗಳು",
+                "opt_b": "10 ಉದ್ಯೋಗಿಗಳು",
+                "opt_c": "25 ಉದ್ಯೋಗಿಗಳು",
+                "opt_d": "50 ಉದ್ಯೋಗಿಗಳು",
+                "answer": "B",
+                "explanation": "POSH ಕಾಯ್ದೆ 2013ರ ಸೆಕ್ಷನ್ 4ರ ಅಡಿ 10 ಅಥವಾ ಅದಕ್ಕಿಂತ ಹೆಚ್ಚು ಉದ್ಯೋಗಿಗಳಿರುವ ಸಂಸ್ಥೆಗಳಲ್ಲಿ ಆಂತರಿಕ ಸಮಿತಿ ಕಡ್ಡಾಯ."
+            },
+            {
+                "question": "ಭಾರತದ ಮೊದಲ ಪ್ರಾಥಮಿಕ ಕೃಷಿ ಪತ್ತಿನ ಸಹಕಾರ ಸಂಘವು 1905ರಲ್ಲಿ ಕರ್ನಾಟಕದ ಯಾವ ಗ್ರಾಮದಲ್ಲಿ ಸ್ಥಾಪನೆಯಾಯಿತು?",
+                "statements": [],
+                "opt_a": "ಬೆಟಗೇರಿ",
+                "opt_b": "ಹುಲಕೋಟಿ",
+                "opt_c": "ಕಣಗಿನಹಾಳ (ಗದಗ)",
+                "opt_d": "ಗಂಗಾಪುರ",
+                "answer": "C",
+                "explanation": "ಗದಗ ಜಿಲ್ಲೆಯ ಕಣಗಿನಹಾಳದಲ್ಲಿ ಸಿದ್ದನಗೌಡ ಪಾಟೀಲರ ನೇತೃತ್ವದಲ್ಲಿ ಸ್ಥಾಪನೆಯಾಯಿತು."
+            },
+            {
+                "question": "ಹಲ್ಮಿಡಿ ಶಾಸನದ (ಕ್ರಿ.ಶ. 450) ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಇದು ಕನ್ನಡದ ಅತ್ಯಂತ ಪ್ರಾಚೀನ ಶಾಸನವಾಗಿದೆ.",
+                    "ಇದು ಕದಂಬ ದೊರೆ ಕಾಕುಸ್ಥವರ್ಮನ ಕಾಲಕ್ಕೆ ಸೇರಿದೆ."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "C",
+                "explanation": "ಎರಡೂ ಹೇಳಿಕೆಗಳು ಸರಿಯಾಗಿವೆ. ಹಾಸನ ಜಿಲ್ಲೆಯ ಬೇಲೂರು ತಾಲೂಕಿನ ಹಲ್ಮಿಡಿಯಲ್ಲಿ ಇದು ದೊರೆತಿದೆ."
+            },
+            {
+                "question": "97ನೇ ಸಂವಿಧಾನ ತಿದ್ದುಪಡಿ ಕಾಯ್ದೆಯ ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಇದು ರಾಜ್ಯ ನೀತಿ ನಿರ್ದೇಶಕ ತತ್ವಗಳಲ್ಲಿ ವಿಧಿ 43B ಅನ್ನು ಸೇರಿಸಿತು.",
+                    "2021ರ ತೀರ್ಪಿನಲ್ಲಿ ಸುಪ್ರೀಂ ಕೋರ್ಟ್ ಭಾಗ IX-B ಅನ್ನು ಸಂಪೂರ್ಣವಾಗಿ ರದ್ದುಗೊಳಿಸಿತು."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "A",
+                "explanation": "2ನೇ ಹೇಳಿಕೆ ತಪ್ಪು: ಸುಪ್ರೀಂ ಕೋರ್ಟ್ ಕೇವಲ ರಾಜ್ಯ ಸಹಕಾರ ಸಂಘಗಳಿಗೆ ಮಾತ್ರ ಭಾಗ IX-B ಅಸಿಂಧುಗೊಳಿಸಿತು."
+            },
+            {
+                "question": "ಭಾರತ ಸಂವಿಧಾನದ ಯಾವ ವಿಧಿಯ ಅಡಿಯಲ್ಲಿ ಅಂತರರಾಜ್ಯ ನದಿ ನೀರು ವಿವಾದಗಳನ್ನು ಇತ್ಯರ್ಥಪಡಿಸಲಾಗುತ್ತದೆ?",
+                "statements": [],
+                "opt_a": "ವಿಧಿ 260",
+                "opt_b": "ವಿಧಿ 262",
+                "opt_c": "ವಿಧಿ 263",
+                "opt_d": "ವಿಧಿ 280",
+                "answer": "B",
+                "explanation": "ವಿಧಿ 262 ಅಂತರರಾಜ್ಯ ನದಿ ನೀರು ವಿವಾದಗಳ ನ್ಯಾಯನಿರ್ಣಯಕ್ಕೆ ಸಂಸತ್ತಿಗೆ ಅಧಿಕಾರ ನೀಡುತ್ತದೆ."
+            },
+            {
+                "question": "ನಮ್ಮ ಮೆಟ್ರೋ (BMRCL) ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಬಿಎಂಆರ್‌ಸಿಎಲ್ ಕೇಂದ್ರ ಮತ್ತು ಕರ್ನಾಟಕ ಸರ್ಕಾರದ 50:50 ಜಂಟಿ ಉದ್ಯಮವಾಗಿದೆ.",
+                    "ಮೆಟ್ರೋ ಸುರಕ್ಷತಾ ಪ್ರಮಾಣೀಕರಣವನ್ನು ರೈಲ್ವೆ ಸಚಿವಾಲಯದ ಅಡಿಯ CMRS ನೀಡುತ್ತದೆ."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "A",
+                "explanation": "2ನೇ ಹೇಳಿಕೆ ತಪ್ಪು: CMRS ನಾಗರಿಕ ವಿಮಾನಯಾನ ಸಚಿವಾಲಯದ ಅಡಿಯಲ್ಲಿ ಕಾರ್ಯನಿರ್ವಹಿಸುತ್ತದೆ."
+            },
+            {
+                "question": "ಅಂತರರಾಜ್ಯ ಮಂಡಳಿಯ (Inter-State Council) ಸ್ಥಾಪನೆಗೆ ಸಂಬಂಧಿಸಿದ ಸಂವಿಧಾನದ ವಿಧಿ ಯಾವುದು?",
+                "statements": [],
+                "opt_a": "ವಿಧಿ 262",
+                "opt_b": "ವಿಧಿ 263",
+                "opt_c": "ವಿಧಿ 275",
+                "opt_d": "ವಿಧಿ 282",
+                "answer": "B",
+                "explanation": "ವಿಧಿ 263ರ ಅಡಿಯಲ್ಲಿ ರಾಷ್ಟ್ರಪತಿಗಳು ಅಂತರರಾಜ್ಯ ಮಂಡಳಿಯನ್ನು ಸ್ಥಾಪಿಸಬಹುದು."
+            },
+            {
+                "question": "ಜಿಎಸ್‌ಟಿ (GST) ಮಂಡಳಿಯ ಕುರಿತು ಕೆಳಗಿನ ಹೇಳಿಕೆಗಳನ್ನು ಪರಿಗಣಿಸಿ:",
+                "statements": [
+                    "ಇದು ವಿಧಿ 279A ಅಡಿಯಲ್ಲಿ ಸ್ಥಾಪಿತವಾದ ಸಾಂವಿಧಾನಿಕ ಸಂಸ್ಥೆಯಾಗಿದೆ.",
+                    "ಕೇಂದ್ರ ಹಣಕಾಸು ಸಚಿವರು ಜಿಎಸ್‌ಟಿ ಮಂಡಳಿಯ ಅಧ್ಯಕ್ಷರಾಗಿರುತ್ತಾರೆ."
+                ],
+                "opt_a": "1 ಮಾತ್ರ",
+                "opt_b": "2 ಮಾತ್ರ",
+                "opt_c": "1 ಮತ್ತು 2 ಎರಡೂ",
+                "opt_d": "ಯಾವುದೂ ಅಲ್ಲ",
+                "answer": "C",
+                "explanation": "ಎರಡೂ ಹೇಳಿಕೆಗಳು ಸರಿಯಾಗಿವೆ. 101ನೇ ತಿದ್ದುಪಡಿಯ ಮೂಲಕ ವಿಧಿ 279A ಸೇರಿಸಲಾಯಿತು."
+            },
+            {
+                "question": "ಭಾರತದಲ್ಲಿ ಮೂರು ಹಂತದ ಪಂಚಾಯತ್ ರಾಜ್ ವ್ಯವಸ್ಥೆಯನ್ನು ಯಾವ ಸಮಿತಿಯು ಶಿಫಾರಸು ಮಾಡಿತು?",
+                "statements": [],
+                "opt_a": "ಬಲವಂತ್ ರಾಯ್ ಮೆಹ್ತಾ ಸಮಿತಿ",
+                "opt_b": "ಅಶೋಕ್ ಮೆಹ್ತಾ ಸಮಿತಿ",
+                "opt_c": "ಜಿ.ವಿ.ಕೆ. ರಾವ್ ಸಮಿತಿ",
+                "opt_d": "ಎಲ್.ಎಂ. ಸಿಂಘ್ವಿ ಸಮಿತಿ",
+                "answer": "A",
+                "explanation": "1957ರ ಬಲವಂತ್ ರಾಯ್ ಮೆಹ್ತಾ ಸಮಿತಿಯು ಮೂರು ಹಂತದ ಪಂಚಾಯತ್ ರಾಜ್ ವ್ಯವಸ್ಥೆಯನ್ನು ಶಿಫಾರಸು ಮಾಡಿತು."
+            },
+            {
+                "question": "ಭಾರತ ಸಂವಿಧಾನದ ವಿಧಿ 371J ಕರ್ನಾಟಕದ ಯಾವ ಪ್ರದೇಶಕ್ಕೆ ವಿಶೇಷ ಸ್ಥಾನಮಾನ ನೀಡುತ್ತದೆ?",
+                "statements": [],
+                "opt_a": "ಕರಾವಳಿ ಕರ್ನಾಟಕ",
+                "opt_b": "ಹಳೆ ಮೈಸೂರು ಪ್ರದೇಶ",
+                "opt_c": "ಕಲ್ಯಾಣ-ಕರ್ನಾಟಕ (ಹೈದರಾಬಾದ್-ಕರ್ನಾಟಕ)",
+                "opt_d": "ಮಲೆನಾಡು ಪ್ರದೇಶ",
+                "answer": "C",
+                "explanation": "98ನೇ ತಿದ್ದುಪಡಿ (2012) ಮೂಲಕ ಸೇರಿಸಲಾದ ವಿಧಿ 371J ಕಲ್ಯಾಣ-ಕರ್ನಾಟಕ ಪ್ರದೇಶಕ್ಕೆ ವಿಶೇಷ ಸ್ಥಾನಮಾನ ನೀಡುತ್ತದೆ."
             }
         ]
 
-        return en_mcqs, kn_mcqs
+        if len(en_mcqs) < 15:
+            existing_qs = {q.get("question", "").lower() for q in en_mcqs}
+            for item in en_fallback:
+                if len(en_mcqs) >= 15:
+                    break
+                if item["question"].lower() not in existing_qs:
+                    en_mcqs.append(item)
+
+        return en_mcqs[:15], kn_fallback[:15]
 
     def _rule_based_fallback(self, title: str, summary: str, is_kannada: bool) -> Dict[str, Any]:
         """Provides an accurate syllabus-mapped study card when AI is offline"""

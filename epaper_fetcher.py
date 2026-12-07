@@ -159,10 +159,10 @@ class EPaperFetcher:
         return text.strip()
 
     def extract_articles_from_pdf(
-        self, pdf_path: str, source_name: str, max_articles: int = 8
+        self, pdf_path: str, source_name: str, max_articles: Optional[int] = None
     ) -> List[Dict[str, Any]]:
         """
-        Extract exam-relevant articles from a downloaded ePaper PDF using PyMuPDF
+        Extract all exam-relevant articles from a downloaded ePaper PDF using PyMuPDF
         and AI curation (with clean block-based fallback if AI is unavailable).
         """
         import pymupdf
@@ -192,13 +192,17 @@ class EPaperFetcher:
             logger.warning(f"No selectable text found in ePaper PDF {pdf_path} (likely image-only scan).")
             return []
 
-        # Sample up to 6 rich pages (front + editorial/national/economy) for AI extraction
-        combined_text = "\n\n".join(page_texts[:6])[:18000]
-
         ai = get_ai_engine()
-        prompt = f"""You are a senior UPSC & KPSC (KAS) civil services educator.
-Below is raw text extracted from today's {source_name} ePaper PDF (ignore any minor font/glyph artifacts or advertisements/sports).
-Extract the top {max_articles} most important exam-relevant news/editorial stories (Polity, Governance, Economy, Science, Environment, International Relations, Karnataka State Affairs).
+        base_page_url = EPAPER_PAGE_URLS.get(source_key_from_name(source_name), "")
+        ai_articles: List[Dict[str, Any]] = []
+
+        # Process all pages in batches of 5 pages so no exam-relevant story is missed
+        batch_size = 5
+        for start in range(0, len(page_texts), batch_size):
+            batch_text = "\n\n".join(page_texts[start:start + batch_size])[:18000]
+            prompt = f"""You are a senior UPSC & KPSC (KAS) civil services educator.
+Below is raw text extracted from pages {start + 1}-{min(start + batch_size, len(page_texts))} of today's {source_name} ePaper PDF (ignore any minor font/glyph artifacts, advertisements, or sports).
+Extract ALL exam-relevant news and editorial stories (Polity, Governance, Economy, Science, Environment, International Relations, Karnataka State Affairs).
 
 Respond ONLY with a valid JSON array of objects:
 [
@@ -209,33 +213,37 @@ Respond ONLY with a valid JSON array of objects:
 ]
 
 EPAPER TEXT:
-{combined_text}"""
+{batch_text}"""
 
-        response = ai.query_cached(prompt, temperature=0.2, max_tokens=2000)
-        if response:
-            try:
-                parsed = ai.extract_json(response)
-                if isinstance(parsed, list) and len(parsed) > 0:
-                    articles = []
-                    for i, item in enumerate(parsed[:max_articles]):
-                        title = str(item.get("title", "")).strip()
-                        summary = str(item.get("summary", "")).strip()
-                        if title and summary:
-                            articles.append({
-                                "title": title,
-                                "link": f"{EPAPER_PAGE_URLS.get(source_name, '')}#item-{i+1}",
-                                "summary": summary,
-                                "source": f"{source_name} (dailyepaper.in PDF)",
-                                "published_ts": time.time(),
-                                "score": 10,
-                            })
-                    if articles:
-                        logger.info(f"AI extracted {len(articles)} exam articles from {source_name} ePaper PDF.")
-                        return articles
-            except Exception as e:
-                logger.warning(f"AI parsing failed for ePaper {source_name}: {e}")
+            response = ai.query_cached(prompt, temperature=0.2, max_tokens=2400)
+            if response:
+                try:
+                    parsed = ai.extract_json(response)
+                    if isinstance(parsed, list):
+                        for item in parsed:
+                            title = str(item.get("title", "")).strip()
+                            summary = str(item.get("summary", "")).strip()
+                            if title and summary:
+                                idx_num = len(ai_articles) + 1
+                                ai_articles.append({
+                                    "title": title,
+                                    "link": f"{base_page_url}#item-{idx_num}",
+                                    "summary": summary,
+                                    "source": f"{source_name} (dailyepaper.in PDF)",
+                                    "published_ts": time.time(),
+                                    "score": 10,
+                                })
+                except Exception as e:
+                    logger.warning(f"AI parsing failed for ePaper {source_name} batch {start}: {e}")
+            else:
+                # AI unavailable/exhausted; break out to layout-block fallback
+                break
 
-        # Fallback: extract substantial layout blocks directly from the PDF pages
+        if ai_articles:
+            logger.info(f"AI extracted {len(ai_articles)} exam articles from {source_name} ePaper PDF.")
+            return ai_articles[:max_articles] if max_articles else ai_articles
+
+        # Fallback: extract all substantial layout blocks directly from the PDF pages
         fallback_articles: List[Dict[str, Any]] = []
         for b_idx, (page_num, block_txt) in enumerate(raw_blocks):
             lines = [ln.strip() for ln in block_txt.splitlines() if len(ln.strip()) > 6]
@@ -245,18 +253,18 @@ EPAPER TEXT:
             summary = " ".join(lines[1:])[:500] or block_txt[:500]
             fallback_articles.append({
                 "title": title,
-                "link": f"{EPAPER_PAGE_URLS.get(source_key_from_name(source_name), '')}#p{page_num}-{b_idx+1}",
+                "link": f"{base_page_url}#p{page_num}-{b_idx+1}",
                 "summary": summary,
                 "source": f"{source_name} (dailyepaper.in PDF)",
                 "published_ts": time.time(),
                 "score": 5,
             })
-            if len(fallback_articles) >= max_articles:
+            if max_articles and len(fallback_articles) >= max_articles:
                 break
 
         return fallback_articles
 
-    def fetch_today_articles(self, source_key: str, max_articles: int = 8) -> List[Dict[str, Any]]:
+    def fetch_today_articles(self, source_key: str, max_articles: Optional[int] = None) -> List[Dict[str, Any]]:
         """
         Download today's ePaper PDF from dailyepaper.in (if available) and return
         extracted exam-relevant articles. Returns [] if today's PDF is not yet posted.
