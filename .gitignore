@@ -9,6 +9,7 @@ data/pdf_approval_state.json
 data/pdf_scraper_state.json
 data/published_news_history.json
 data/daily_scraped/
+data/epapers/
 logs/
 __pycache__/
 *.pyc

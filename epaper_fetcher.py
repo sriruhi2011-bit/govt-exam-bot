@@ -1,0 +1,282 @@
+# epaper_fetcher.py
+"""
+Daily ePaper PDF Fetcher & Extractor for dailyepaper.in.
+Downloads today's ePaper PDFs (Prajavani / The Hindu Analysis) from Google Drive
+links on dailyepaper.in, extracts clean text using PyMuPDF, and selects
+high-yield civil services articles/editorials.
+"""
+
+import os
+import re
+import time
+from datetime import datetime, timezone, timedelta
+from typing import List, Dict, Any, Optional, Tuple
+import requests
+from bs4 import BeautifulSoup
+
+from config.settings import DATA_DIR
+from config.logger import setup_logger
+from ai_engine import get_ai_engine
+from browser_agent import fetch_html_with_chromium
+
+logger = setup_logger("epaper_fetcher")
+
+EPAPER_DIR = os.path.join(DATA_DIR, "epapers")
+os.makedirs(EPAPER_DIR, exist_ok=True)
+
+EPAPER_PAGE_URLS = {
+    "prajavani": "https://dailyepaper.in/prajavani-epaper-free-download-2026/",
+    "the_hindu_analysis": "https://dailyepaper.in/the-hindu-analysis-free-download-in-pdf-2026/",
+}
+
+
+class EPaperFetcher:
+    def __init__(self):
+        self.ist_offset = timezone(timedelta(hours=5, minutes=30))
+        self.headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+            )
+        }
+
+    def get_ist_now(self) -> datetime:
+        return datetime.now(self.ist_offset)
+
+    def _get_page_html(self, url: str) -> str:
+        """Fetch page HTML via requests, falling back to local Chromium if needed."""
+        try:
+            r = requests.get(url, headers=self.headers, timeout=15)
+            if r.status_code == 200 and len(r.text) > 500:
+                return r.text
+        except Exception as e:
+            logger.warning(f"HTTP fetch failed for {url}: {e}")
+        return fetch_html_with_chromium(url, wait_ms=2500, timeout_ms=25000)
+
+    def _date_patterns_for_ist(self, dt: datetime) -> List[str]:
+        """Generate date string variants as formatted on dailyepaper.in (e.g. '07 Dec 2026')."""
+        day_padded = dt.strftime("%d")
+        day_unpadded = str(dt.day)
+        mon_abbr = dt.strftime("%b")
+        mon_full = dt.strftime("%B")
+        year = dt.strftime("%Y")
+        return [
+            f"{day_padded} {mon_abbr} {year}".lower(),
+            f"{day_unpadded} {mon_abbr} {year}".lower(),
+            f"{day_padded} {mon_full} {year}".lower(),
+            f"{day_unpadded} {mon_full} {year}".lower(),
+            dt.strftime("%d-%m-%Y").lower(),
+            dt.strftime("%d/%m/%Y").lower(),
+        ]
+
+    def find_drive_link_for_today(self, source_key: str) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Inspect dailyepaper.in page for source_key and return (drive_file_id, matched_label)
+        if today's (IST) PDF link is published.
+        """
+        page_url = EPAPER_PAGE_URLS.get(source_key)
+        if not page_url:
+            return None, None
+
+        html = self._get_page_html(page_url)
+        if not html:
+            return None, None
+
+        soup = BeautifulSoup(html, "html.parser")
+        today_dt = self.get_ist_now()
+        date_variants = self._date_patterns_for_ist(today_dt)
+
+        for a in soup.find_all("a", href=True):
+            href = a["href"]
+            if "drive.google.com" not in href:
+                continue
+
+            parent = a.find_parent(["tr", "p", "div", "li"])
+            row_text = (parent.get_text(" ", strip=True) if parent else a.get_text(" ", strip=True)).lower()
+
+            if any(dv in row_text for dv in date_variants):
+                m = re.search(r"/file/d/([a-zA-Z0-9_-]+)", href)
+                if not m:
+                    m = re.search(r"[?&]id=([a-zA-Z0-9_-]+)", href)
+                if m:
+                    return m.group(1), row_text[:60]
+
+        return None, None
+
+    def download_drive_pdf(self, file_id: str, output_path: str) -> bool:
+        """Download a Google Drive file by ID and verify it is a valid %PDF."""
+        session = requests.Session()
+        session.headers.update(self.headers)
+        base_url = f"https://drive.google.com/uc?export=download&id={file_id}"
+
+        try:
+            r = session.get(base_url, stream=True, timeout=60, allow_redirects=True)
+            content_type = r.headers.get("Content-Type", "").lower()
+
+            # Handle Google Drive virus-scan confirmation page for larger files
+            if "text/html" in content_type:
+                html = r.text
+                soup = BeautifulSoup(html, "html.parser")
+                form = soup.find("form", id="download-form")
+                if form and form.get("action"):
+                    params = {
+                        inp.get("name"): inp.get("value", "")
+                        for inp in form.find_all("input")
+                        if inp.get("name")
+                    }
+                    r = session.get(form["action"], params=params, stream=True, timeout=90, allow_redirects=True)
+
+            first_chunk = None
+            with open(output_path, "wb") as f:
+                for chunk in r.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if first_chunk is None:
+                        first_chunk = chunk
+                        if not first_chunk.startswith(b"%PDF"):
+                            logger.warning(f"Google Drive download {file_id} is not a valid PDF.")
+                            return False
+                    f.write(chunk)
+
+            if first_chunk and os.path.exists(output_path) and os.path.getsize(output_path) > 10000:
+                logger.info(f"Downloaded ePaper PDF: {output_path} ({os.path.getsize(output_path)} bytes)")
+                return True
+        except Exception as e:
+            logger.warning(f"Failed downloading Drive file {file_id}: {e}")
+
+        if os.path.exists(output_path):
+            try:
+                os.remove(output_path)
+            except Exception:
+                pass
+        return False
+
+    def _clean_pdf_text(self, text: str) -> str:
+        """Remove control characters and normalize whitespace in extracted PDF text."""
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+        text = re.sub(r"[ \t]+", " ", text)
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        return text.strip()
+
+    def extract_articles_from_pdf(
+        self, pdf_path: str, source_name: str, max_articles: int = 8
+    ) -> List[Dict[str, Any]]:
+        """
+        Extract exam-relevant articles from a downloaded ePaper PDF using PyMuPDF
+        and AI curation (with clean block-based fallback if AI is unavailable).
+        """
+        import pymupdf
+
+        try:
+            doc = pymupdf.open(pdf_path)
+        except Exception as e:
+            logger.warning(f"Could not open ePaper PDF {pdf_path}: {e}")
+            return []
+
+        page_texts: List[str] = []
+        raw_blocks: List[Tuple[int, str]] = []
+        for idx in range(len(doc)):
+            raw = doc[idx].get_text() or ""
+            cleaned = self._clean_pdf_text(raw)
+            if len(cleaned) > 150:
+                page_texts.append(f"[PAGE {idx + 1}]\n{cleaned[:4000]}")
+                for b in doc[idx].get_text("blocks"):
+                    if len(b) >= 5 and isinstance(b[4], str):
+                        b_clean = self._clean_pdf_text(b[4])
+                        if len(b_clean) > 220:
+                            raw_blocks.append((idx + 1, b_clean))
+
+        doc.close()
+
+        if not page_texts:
+            logger.warning(f"No selectable text found in ePaper PDF {pdf_path} (likely image-only scan).")
+            return []
+
+        # Sample up to 6 rich pages (front + editorial/national/economy) for AI extraction
+        combined_text = "\n\n".join(page_texts[:6])[:18000]
+
+        ai = get_ai_engine()
+        prompt = f"""You are a senior UPSC & KPSC (KAS) civil services educator.
+Below is raw text extracted from today's {source_name} ePaper PDF (ignore any minor font/glyph artifacts or advertisements/sports).
+Extract the top {max_articles} most important exam-relevant news/editorial stories (Polity, Governance, Economy, Science, Environment, International Relations, Karnataka State Affairs).
+
+Respond ONLY with a valid JSON array of objects:
+[
+  {{
+    "title": "Clean, accurate headline in English (or Kannada if Prajavani)",
+    "summary": "3-4 clear sentences summarizing the full story, key facts, numbers, and policy context."
+  }}
+]
+
+EPAPER TEXT:
+{combined_text}"""
+
+        response = ai.query_cached(prompt, temperature=0.2, max_tokens=2000)
+        if response:
+            try:
+                parsed = ai.extract_json(response)
+                if isinstance(parsed, list) and len(parsed) > 0:
+                    articles = []
+                    for i, item in enumerate(parsed[:max_articles]):
+                        title = str(item.get("title", "")).strip()
+                        summary = str(item.get("summary", "")).strip()
+                        if title and summary:
+                            articles.append({
+                                "title": title,
+                                "link": f"{EPAPER_PAGE_URLS.get(source_name, '')}#item-{i+1}",
+                                "summary": summary,
+                                "source": f"{source_name} (dailyepaper.in PDF)",
+                                "published_ts": time.time(),
+                                "score": 10,
+                            })
+                    if articles:
+                        logger.info(f"AI extracted {len(articles)} exam articles from {source_name} ePaper PDF.")
+                        return articles
+            except Exception as e:
+                logger.warning(f"AI parsing failed for ePaper {source_name}: {e}")
+
+        # Fallback: extract substantial layout blocks directly from the PDF pages
+        fallback_articles: List[Dict[str, Any]] = []
+        for b_idx, (page_num, block_txt) in enumerate(raw_blocks):
+            lines = [ln.strip() for ln in block_txt.splitlines() if len(ln.strip()) > 6]
+            if not lines:
+                continue
+            title = lines[0][:90]
+            summary = " ".join(lines[1:])[:500] or block_txt[:500]
+            fallback_articles.append({
+                "title": title,
+                "link": f"{EPAPER_PAGE_URLS.get(source_key_from_name(source_name), '')}#p{page_num}-{b_idx+1}",
+                "summary": summary,
+                "source": f"{source_name} (dailyepaper.in PDF)",
+                "published_ts": time.time(),
+                "score": 5,
+            })
+            if len(fallback_articles) >= max_articles:
+                break
+
+        return fallback_articles
+
+    def fetch_today_articles(self, source_key: str, max_articles: int = 8) -> List[Dict[str, Any]]:
+        """
+        Download today's ePaper PDF from dailyepaper.in (if available) and return
+        extracted exam-relevant articles. Returns [] if today's PDF is not yet posted.
+        """
+        file_id, label = self.find_drive_link_for_today(source_key)
+        if not file_id:
+            logger.info(f"Today's {source_key} ePaper is not yet listed on dailyepaper.in.")
+            return []
+
+        today_str = self.get_ist_now().strftime("%Y-%m-%d")
+        pdf_path = os.path.join(EPAPER_DIR, f"{source_key}_{today_str}.pdf")
+
+        if not os.path.exists(pdf_path) or os.path.getsize(pdf_path) < 10000:
+            ok = self.download_drive_pdf(file_id, pdf_path)
+            if not ok:
+                return []
+
+        source_label = "Prajavani" if source_key == "prajavani" else "The Hindu Analysis"
+        return self.extract_articles_from_pdf(pdf_path, source_label, max_articles=max_articles)
+
+
+def source_key_from_name(name: str) -> str:
+    return "prajavani" if "prajavani" in name.lower() else "the_hindu_analysis"

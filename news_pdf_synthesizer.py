@@ -404,12 +404,31 @@ class DailyNewsPDFSynthesizer:
         logger.info(f"Retrieved {len(selected)} unique 24-hour articles for {source_type.upper()}")
         return selected
 
+    def _fetch_epaper_articles(self, source_key: str, max_articles: int = 8) -> List[Dict[str, Any]]:
+        """Try fetching today's ePaper PDF articles from dailyepaper.in and deduplicate them."""
+        try:
+            from epaper_fetcher import EPaperFetcher
+            ep_articles = EPaperFetcher().fetch_today_articles(source_key, max_articles=max_articles)
+            filtered = []
+            for art in ep_articles:
+                is_dup, _ = self.dedup.is_duplicate(art.get("title", ""), art.get("link", ""))
+                if not is_dup:
+                    self.dedup.record_selection(art)
+                    filtered.append(art)
+            return filtered
+        except Exception as e:
+            logger.warning(f"ePaper fetch failed for {source_key}: {e}")
+            return []
+
     def synthesize_the_hindu_content(self, date_str: str) -> Dict[str, Any]:
         """
         Dynamically synthesizes 'The Hindu' Nordic Amber bilingual digest
-        from today's last 24h news.
+        from today's dailyepaper.in PDF (if available) + last 24h RSS news.
         """
-        articles = self.fetch_24h_news(source_type="hindu", max_articles=8)
+        articles = self._fetch_epaper_articles("the_hindu_analysis", max_articles=8)
+        if len(articles) < 8:
+            rss_articles = self.fetch_24h_news(source_type="hindu", max_articles=8 - len(articles))
+            articles.extend(rss_articles)
 
         # Fallback to general feeds if fewer than 4 articles found
         if len(articles) < 4:
@@ -461,9 +480,12 @@ class DailyNewsPDFSynthesizer:
     def synthesize_prajavani_content(self, date_str: str) -> Dict[str, Any]:
         """
         Dynamically synthesizes 'Prajavani' KPSC Royal Crimson bilingual digest
-        from today's last 24h news.
+        from today's dailyepaper.in PDF (if available) + last 24h RSS news.
         """
-        articles = self.fetch_24h_news(source_type="prajavani", max_articles=8)
+        articles = self._fetch_epaper_articles("prajavani", max_articles=8)
+        if len(articles) < 8:
+            rss_articles = self.fetch_24h_news(source_type="prajavani", max_articles=8 - len(articles))
+            articles.extend(rss_articles)
 
         en_topics = []
         kn_topics = []
