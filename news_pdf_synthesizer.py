@@ -36,23 +36,18 @@ STATE_FILE = os.path.join(DATA_DIR, "pdf_scraper_state.json")
 SCRAPED_CACHE_DIR = os.path.join(DATA_DIR, "daily_scraped")
 os.makedirs(SCRAPED_CACHE_DIR, exist_ok=True)
 
-# Sources for The Hindu & National
+# Sources for The Hindu (Single Newspaper)
 HINDU_FEED_URLS = [
     ("The Hindu - National", "https://www.thehindu.com/news/national/feeder/default.rss"),
     ("The Hindu - Economy", "https://www.thehindu.com/business/Economy/feeder/default.rss"),
     ("The Hindu - International", "https://www.thehindu.com/news/international/feeder/default.rss"),
     ("The Hindu - Sci-Tech", "https://www.thehindu.com/sci-tech/science/feeder/default.rss"),
     ("The Hindu - Environment", "https://www.thehindu.com/sci-tech/energy-and-environment/feeder/default.rss"),
-    ("Indian Express - India", "https://indianexpress.com/section/india/feed/"),
-    ("Indian Express - Economy", "https://indianexpress.com/section/business/economy/feed/"),
 ]
 
-# Sources for Prajavani & Karnataka
+# Sources for Prajavani (Single Newspaper)
 PRAJAVANI_FEED_URLS = [
     ("Prajavani Live Feed", "https://www.prajavani.net/feed"),
-    ("The Hindu - Karnataka", "https://www.thehindu.com/news/national/karnataka/feeder/default.rss"),
-    ("Indian Express - Bangalore", "https://indianexpress.com/section/cities/bangalore/feed/"),
-    ("Deccan Herald - Karnataka", "https://www.deccanherald.com/rss/karnataka.rss"),
 ]
 
 # Noise filter words (Sports, Entertainment, Petty Crime, Astrology)
@@ -387,14 +382,10 @@ class DailyNewsPDFSynthesizer:
         unique_articles.sort(key=lambda x: (x["score"], x["published_ts"]), reverse=True)
 
         if max_articles is not None:
-            selected = unique_articles[:max_articles]
+            selected = [a for a in unique_articles if a["score"] > 0][:max_articles]
         else:
-            # Include all articles that match exam keywords (score > 0); ensure at least 12 if few matched
-            exam_matched = [a for a in unique_articles if a["score"] > 0]
-            if len(exam_matched) >= 12:
-                selected = exam_matched
-            else:
-                selected = unique_articles[:max(12, len(exam_matched))]
+            # Strictly include only articles matching UPSC/KPSC exam keywords
+            selected = [a for a in unique_articles if a["score"] > 0]
 
         # Ensure each selected article has sufficient summary text
         for a in selected:
@@ -422,8 +413,13 @@ class DailyNewsPDFSynthesizer:
             ep_articles = EPaperFetcher().fetch_today_articles(source_key, max_articles=max_articles)
             filtered = []
             for art in ep_articles:
-                is_dup, _ = self.dedup.is_duplicate(art.get("title", ""), art.get("link", ""))
-                if not is_dup and self.is_exam_relevant(art.get("title", ""), art.get("summary", "")):
+                t = art.get("title", "")
+                s = art.get("summary", "")
+                is_dup, _ = self.dedup.is_duplicate(t, art.get("link", ""))
+                is_relevant = self.is_exam_relevant(t, s)
+                # AI-curated items have score >= 10; fallback blocks must match exam keywords
+                has_exam_signal = art.get("score", 0) >= 10 or self.calculate_exam_score(t, s) > 0
+                if not is_dup and is_relevant and has_exam_signal:
                     self.dedup.record_selection(art)
                     filtered.append(art)
             return filtered

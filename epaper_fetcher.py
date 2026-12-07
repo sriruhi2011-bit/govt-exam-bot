@@ -250,6 +250,8 @@ EPAPER TEXT:
             if not lines:
                 continue
             title = lines[0][:90]
+            if len(title) < 15:
+                continue
             summary = " ".join(lines[1:])[:500] or block_txt[:500]
             fallback_articles.append({
                 "title": title,
