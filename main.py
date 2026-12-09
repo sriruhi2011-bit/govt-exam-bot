@@ -462,9 +462,9 @@ def job_newspaper_broadcast(force: bool = False):
 
 
 def job_kannada_epapers(force: bool = False):
-    """09:00 AM IST - Download all Kannada ePapers from dailyepaper.in and post to Telegram channel"""
-    if not force and not is_within_time_window("08:45", "11:30"):
-        msg = f"Kannada ePapers dropped: current IST time ({get_ist_time()}) is outside allowed window (08:45 - 11:30)."
+    """12:00 PM IST - Download all Kannada ePapers from dailyepaper.in and post to Telegram channel"""
+    if not force and not is_within_time_window("11:45", "14:30"):
+        msg = f"Kannada ePapers dropped: current IST time ({get_ist_time()}) is outside allowed window (11:45 - 14:30)."
         logger.warning(msg)
         print(f"⚠️ {msg}")
         return
@@ -474,7 +474,7 @@ def job_kannada_epapers(force: bool = False):
         return
 
     print("\n" + "=" * 55)
-    print("   📰 09:00 AM PIPELINE: KANNADA EPAPERS (dailyepaper.in)")
+    print("   📰 12:00 PM PIPELINE: KANNADA EPAPERS (dailyepaper.in)")
     print("=" * 55)
 
     from epaper_fetcher import EPaperFetcher
@@ -604,11 +604,12 @@ def run_current_time_job():
 
     if 330 <= total_minutes < 480:  # 05:30 - 08:00 IST: Morning Kickoff
         job_morning_kickoff()
-    elif 480 <= total_minutes < 690:  # 08:00 - 11:30 IST: Daily 360 Dossier & 09:00 AM Kannada ePapers
+    elif 480 <= total_minutes < 690:  # 08:00 - 11:30 IST: Daily 360 Dossier
         job_daily_dossier()
-        if total_minutes >= 535:  # From 08:55 AM IST onwards
+    elif 690 <= total_minutes < 990:  # 11:30 - 16:30 IST: Prelims Drill & 12:00 PM Kannada ePapers
+        if total_minutes >= 715:  # From 11:55 AM IST onwards
             job_kannada_epapers()
-    elif 690 <= total_minutes < 990:  # 11:30 - 16:30 IST: Prelims Drill
+        job_prelims_drill()
         job_prelims_drill()
     elif 990 <= total_minutes < 1080:  # 16:30 - 18:00 IST: Newspaper PDFs Prep & Send to Admin
         job_newspaper_prep()
