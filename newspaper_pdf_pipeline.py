@@ -82,6 +82,25 @@ class NewspaperPDFPipeline:
         logger.info(f"Successfully generated dynamic Prajavani PDF: {output_path}")
         return output_path
 
+    def generate_evening_mcq_pdf(self, date_str: str = None) -> str:
+        """
+        Generates the evening UPSC & KPSC MCQ + Mains Question Bank PDF
+        from today's noon-posted daily newspapers.
+        """
+        if not date_str:
+            date_str = self.get_today_str()
+
+        from epaper_mcq_synthesizer import EPaperMCQSynthesizer
+        filename = f"Daily_MCQ_Bank_{date_str}.pdf"
+        output_path = os.path.join(PDF_DIR, filename)
+
+        logger.info(f"Synthesizing evening MCQ Question Bank from noon newspapers ({date_str})...")
+        context = EPaperMCQSynthesizer().synthesize_daily_mcq_bank(date_str)
+        html = self.engine.render_html("evening_mcq_digest.html", context)
+        self.engine.generate_pdf_from_html(html, output_path)
+        logger.info(f"Successfully generated evening MCQ PDF: {output_path}")
+        return output_path
+
     def run_daily_generation(self) -> Tuple[str, str]:
         today = self.get_today_str()
         print(f"Generating dynamic daily 24h news study PDFs for {today}...")

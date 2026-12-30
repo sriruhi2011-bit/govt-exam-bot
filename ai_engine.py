@@ -58,57 +58,12 @@ class AIEngine:
             })
             logger.info(f"  Provider added: Google Gemini Key 2 ({gemini_fallbacks[0]})")
 
-        if GROQ_API_KEY and "PASTE_" not in GROQ_API_KEY and "YOUR_" not in GROQ_API_KEY and len(GROQ_API_KEY) > 10:
-            groq_fallbacks = ["llama-3.3-70b-versatile", "llama3-8b-8192", "llama-3.2-3b-preview", "gemma2-9b-it", "llama-3.1-8b-instant"]
-            self.providers.append({
-                "name": "Groq",
-                "type": "openai_compatible",
-                "key": GROQ_API_KEY,
-                "model": groq_fallbacks[0],
-                "fallback_models": groq_fallbacks,
-                "model_idx": 0,
-                "url": "https://api.groq.com/openai/v1/chat/completions",
-                "rpm": 30,
-                "fails": 0
-            })
-            logger.info(f"  Provider added: Groq ({groq_fallbacks[0]})")
-
-        if CEREBRAS_API_KEY and "PASTE_" not in CEREBRAS_API_KEY and "YOUR_" not in CEREBRAS_API_KEY and len(CEREBRAS_API_KEY) > 10:
-            cerebras_fallbacks = ["llama-3.3-70b", "llama3.1-8b"]
-            self.providers.append({
-                "name": "Cerebras",
-                "type": "openai_compatible",
-                "key": CEREBRAS_API_KEY,
-                "model": cerebras_fallbacks[0],
-                "fallback_models": cerebras_fallbacks,
-                "model_idx": 0,
-                "url": "https://api.cerebras.ai/v1/chat/completions",
-                "rpm": 30,
-                "fails": 0
-            })
-            logger.info(f"  Provider added: Cerebras ({cerebras_fallbacks[0]})")
-
-        if OPENROUTER_API_KEY and "PASTE_" not in OPENROUTER_API_KEY and "YOUR_" not in OPENROUTER_API_KEY and len(OPENROUTER_API_KEY) > 10:
-            openrouter_fallbacks = ["meta-llama/llama-3.3-70b-instruct:free", "google/gemini-2.0-flash-exp:free", "meta-llama/llama-3.1-8b-instruct:free"]
-            self.providers.append({
-                "name": "OpenRouter",
-                "type": "openai_compatible",
-                "key": OPENROUTER_API_KEY,
-                "model": openrouter_fallbacks[0],
-                "fallback_models": openrouter_fallbacks,
-                "model_idx": 0,
-                "url": "https://openrouter.ai/api/v1/chat/completions",
-                "rpm": 20,
-                "fails": 0
-            })
-            logger.info(f"  Provider added: OpenRouter ({openrouter_fallbacks[0]})")
-
         if not self.providers:
-            raise ValueError("No AI providers! Add API keys in config/settings.py")
+            logger.warning("No Gemini API key configured; AI Engine running in offline fallback mode.")
 
         self.current_provider_index = 0
         self.last_request_time = 0
-        logger.info(f"AI Engine ready with {len(self.providers)} providers")
+        logger.info(f"AI Engine ready with {len(self.providers)} Gemini provider(s)")
 
     def _get_provider(self):
         return self.providers[self.current_provider_index]
@@ -138,13 +93,17 @@ class AIEngine:
             return True
         return False
 
-    def _call_gemini(self, provider, prompt, temperature, max_tokens):
+    def _call_gemini(self, provider, prompt, temperature, max_tokens, images_b64=None):
         url = provider["url"] + provider["model"] + ":generateContent?key=" + provider["key"]
+        parts = [{"text": prompt}]
+        if images_b64:
+            for b64 in images_b64:
+                parts.append({"inline_data": {"mime_type": "image/jpeg", "data": b64}})
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": parts}],
             "generationConfig": {"temperature": temperature, "maxOutputTokens": max_tokens}
         }
-        response = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=AI_TIMEOUT_SECONDS)
+        response = requests.post(url, headers={"Content-Type": "application/json"}, json=payload, timeout=max(AI_TIMEOUT_SECONDS, 45 if images_b64 else AI_TIMEOUT_SECONDS))
         if response.status_code == 200:
             result = response.json()
             try:
@@ -198,7 +157,7 @@ class AIEngine:
         raw = f'{provider_identity}|{prompt_hash}|{temperature}|{max_tokens}'
         return hashlib.sha256(raw.encode("utf-8", errors="ignore")).hexdigest()
 
-    def query(self, prompt, temperature=0.2, max_tokens=500):
+    def query(self, prompt, temperature=0.2, max_tokens=500, images_b64=None):
         # We allow enough attempts so that it can try providers multiple times if rate limited.
         max_attempts = len(self.providers) * 4
         attempts = 0
@@ -214,7 +173,7 @@ class AIEngine:
 
             try:
                 if provider["type"] == "gemini":
-                    result = self._call_gemini(provider, prompt, temperature, max_tokens)
+                    result = self._call_gemini(provider, prompt, temperature, max_tokens, images_b64=images_b64)
                 else:
                     result = self._call_openai_compatible(provider, prompt, temperature, max_tokens)
 
@@ -280,6 +239,10 @@ class AIEngine:
         # Cache even failures (None) to avoid repeated storms for the same input/prompt.
         self._cache[key] = result
         return result
+
+    def query_with_images(self, prompt: str, images_b64: list, temperature: float = 0.2, max_tokens: int = 3600):
+        """Query Gemini Vision with base64-encoded JPEG page images."""
+        return self.query(prompt, temperature=temperature, max_tokens=max_tokens, images_b64=images_b64)
 
     def extract_json(self, text):
         if text is None:

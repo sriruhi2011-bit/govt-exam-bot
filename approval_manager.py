@@ -62,6 +62,26 @@ class ApprovalManager:
         except Exception as e:
             logger.error(f"Error saving approval state: {e}")
 
+    def _send_evening_mcq_to_channels(self, mcq_pdf: str, today: str) -> bool:
+        """Broadcast the evening MCQ & Mains Question Bank PDF to Telegram & WhatsApp."""
+        print("   Posting Daily Newspaper MCQ & Mains Question Bank PDF to group...")
+        caption = (
+            f"📝 <b>Daily Newspaper MCQ &amp; Mains Question Bank</b>\n"
+            f"📅 Date: {today}\n"
+            f"🎯 Sources: Today's Noon Newspapers (KPSC Group-C/PSI, KAS/UPSC Traps, Map &amp; Mains)"
+        )
+        run_async(self.poster.send_document(mcq_pdf, caption=caption, target_channel=CHANNEL_ID))
+
+        if KAN_CHANNEL_ID and KAN_CHANNEL_ID != CHANNEL_ID:
+            try:
+                run_async(self.poster.send_document(mcq_pdf, caption=caption, target_channel=KAN_CHANNEL_ID))
+            except Exception as e:
+                logger.warning(f"Could not post MCQ PDF to secondary channel {KAN_CHANNEL_ID}: {e}")
+
+        if self.wa.is_enabled:
+            self.wa.send_document(mcq_pdf, caption=self.wa.html_to_whatsapp(caption))
+        return True
+
     def _send_daily_pdfs_to_channels(self, hindu_pdf: str, prajavani_pdf: str, today: str) -> bool:
         """
         Broadcast both The Hindu and Prajavani PDFs directly to the primary channel
@@ -126,28 +146,22 @@ class ApprovalManager:
 
         if today in state and not force_regenerate:
             if state[today].get("status") == "posted":
-                h_pdf = state[today].get("the_hindu_pdf")
-                p_pdf = state[today].get("prajavani_pdf")
-                if h_pdf and os.path.exists(h_pdf) and p_pdf and os.path.exists(p_pdf):
-                    print(f"Today's PDFs already posted. Skipping.")
+                mcq_pdf = state[today].get("mcq_pdf")
+                if mcq_pdf and os.path.exists(mcq_pdf):
+                    print(f"Today's evening MCQ PDF already posted. Skipping.")
                     return state[today]
 
         print("\n" + "=" * 60)
-        print("   📰 GENERATING DAILY STUDY MATERIAL (THE HINDU & PRAJAVANI)")
+        print("   📝 GENERATING EVENING MCQ & MAINS BANK FROM NOON NEWSPAPERS")
         print("   ⏰ Mode: Direct post to group when ready")
         print("=" * 60)
 
-        # Generate both bilingual PDFs
-        hindu_pdf, prajavani_pdf = self.pipeline.run_daily_generation()
+        mcq_pdf = self.pipeline.generate_evening_mcq_pdf(today)
+        self._send_evening_mcq_to_channels(mcq_pdf, today)
 
-        # Immediately post to group/channels
-        self._send_daily_pdfs_to_channels(hindu_pdf, prajavani_pdf, today)
-
-        # Update state to posted
         current_time_str = self.get_ist_now().strftime("%H:%M:%S")
         state[today] = {
-            "the_hindu_pdf": hindu_pdf,
-            "prajavani_pdf": prajavani_pdf,
+            "mcq_pdf": mcq_pdf,
             "status": "posted",
             "generated_at": current_time_str,
             "approved_at": current_time_str,
@@ -155,7 +169,7 @@ class ApprovalManager:
         }
         self.save_state(state)
 
-        print(f"\n✅ Both PDFs generated and posted to group successfully at {current_time_str} IST!")
+        print(f"\n✅ Evening MCQ Question Bank PDF generated and posted to group at {current_time_str} IST!")
         return state[today]
 
     # ════════════════════════════════════════════════════
@@ -283,30 +297,20 @@ class ApprovalManager:
             print("✅ Already posted to public groups today.")
             return True
 
-        # Direct Broadcast: Ensure PDFs exist (compile if not already prepared)
-        hindu_pdf = state[today].get("the_hindu_pdf")
-        prajavani_pdf = state[today].get("prajavani_pdf")
-
-        # Cross-platform path check (e.g. Windows path on Linux runner)
-        if hindu_pdf and not os.path.exists(hindu_pdf):
-            candidate = os.path.join(DATA_DIR, "pdfs", os.path.basename(hindu_pdf.replace("\\", "/")))
+        # Direct Broadcast: Ensure evening MCQ PDF exists (compile if not already prepared)
+        mcq_pdf = state[today].get("mcq_pdf")
+        if mcq_pdf and not os.path.exists(mcq_pdf):
+            candidate = os.path.join(DATA_DIR, "pdfs", os.path.basename(mcq_pdf.replace("\\", "/")))
             if os.path.exists(candidate):
-                hindu_pdf = candidate
-                state[today]["the_hindu_pdf"] = candidate
-        if prajavani_pdf and not os.path.exists(prajavani_pdf):
-            candidate = os.path.join(DATA_DIR, "pdfs", os.path.basename(prajavani_pdf.replace("\\", "/")))
-            if os.path.exists(candidate):
-                prajavani_pdf = candidate
-                state[today]["prajavani_pdf"] = candidate
+                mcq_pdf = candidate
+                state[today]["mcq_pdf"] = candidate
 
-        if not (hindu_pdf and os.path.exists(hindu_pdf) and prajavani_pdf and os.path.exists(prajavani_pdf)):
-            print("   Compiling fresh study PDFs for direct broadcast...")
-            hindu_pdf, prajavani_pdf = self.pipeline.run_daily_generation()
-            state[today]["the_hindu_pdf"] = hindu_pdf
-            state[today]["prajavani_pdf"] = prajavani_pdf
+        if not (mcq_pdf and os.path.exists(mcq_pdf)):
+            print("   Compiling fresh evening MCQ PDF for direct broadcast...")
+            mcq_pdf = self.pipeline.generate_evening_mcq_pdf(today)
+            state[today]["mcq_pdf"] = mcq_pdf
 
-        # Broadcast both PDFs to channels
-        self._send_daily_pdfs_to_channels(hindu_pdf, prajavani_pdf, today)
+        self._send_evening_mcq_to_channels(mcq_pdf, today)
 
         # Mark as posted
         current_time_str = self.get_ist_now().strftime("%H:%M:%S")
