@@ -327,10 +327,12 @@ EPAPER TEXT:
 
     def download_all_kannada_epapers(self) -> List[Dict[str, str]]:
         """
-        Download today's (IST) PDFs for all available Kannada newspapers on dailyepaper.in.
+        Download today's (IST) PDFs for all available Kannada newspapers + The Hindu on dailyepaper.in.
         Returns a list of dicts: [{'name': ..., 'pdf_path': ...}, ...].
         """
         pages = self.discover_kannada_epaper_pages()
+        if "The Hindu" not in pages:
+            pages["The Hindu"] = EPAPER_PAGE_URLS["the_hindu_analysis"]
         today_str = self.get_ist_now().strftime("%Y-%m-%d")
         downloaded: List[Dict[str, str]] = []
 

@@ -82,6 +82,33 @@ class NewspaperPDFPipeline:
         logger.info(f"Successfully generated dynamic Prajavani PDF: {output_path}")
         return output_path
 
+    def generate_evening_mcq_pdfs(self, date_str: str = None) -> list:
+        """
+        Generates 3 separate bilingual (English + Kannada) MCQ & Mains Question Bank PDFs
+        from today's noon newspapers: The Hindu, Prajavani, and Vijay Karnataka.
+        Returns list of (paper_name, output_path).
+        """
+        if not date_str:
+            date_str = self.get_today_str()
+
+        from epaper_mcq_synthesizer import EPaperMCQSynthesizer
+        synth = EPaperMCQSynthesizer()
+        targets = [
+            ("The Hindu", f"The_Hindu_MCQ_Bank_{date_str}.pdf"),
+            ("Prajavani", f"Prajavani_MCQ_Bank_{date_str}.pdf"),
+            ("Vijay Karnataka", f"Vijay_Karnataka_MCQ_Bank_{date_str}.pdf"),
+        ]
+        results = []
+        for paper_name, filename in targets:
+            output_path = os.path.join(PDF_DIR, filename)
+            logger.info(f"Synthesizing bilingual MCQ Question Bank for {paper_name} ({date_str})...")
+            context = synth.synthesize_paper_mcq_bank(paper_name, date_str)
+            html = self.engine.render_html("evening_mcq_digest.html", context)
+            self.engine.generate_pdf_from_html(html, output_path)
+            logger.info(f"Successfully generated {paper_name} MCQ PDF: {output_path}")
+            results.append((paper_name, output_path))
+        return results
+
     def generate_evening_mcq_pdf(self, date_str: str = None) -> str:
         """
         Generates the evening UPSC & KPSC MCQ + Mains Question Bank PDF

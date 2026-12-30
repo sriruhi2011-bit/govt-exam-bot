@@ -460,6 +460,221 @@ Respond ONLY with a single valid JSON object matching this exact schema:
             "part_d_databank": part_d_databank,
         }
 
+    def _collect_single_epaper(self, paper_name: str, today_str: str) -> List[Dict[str, str]]:
+        """
+        Locate or download today's ePaper PDF for a specific newspaper
+        ('The Hindu', 'Prajavani', or 'Vijay Karnataka').
+        """
+        from epaper_fetcher import EPAPER_PAGE_URLS, DEFAULT_KANNADA_EPAPERS
+
+        slug = re.sub(r"[^a-z0-9]+", "_", paper_name.lower()).strip("_")
+        candidates = [
+            os.path.join(EPAPER_DIR, f"{paper_name.replace(' ', '_')}_{today_str}.pdf"),
+            os.path.join(EPAPER_DIR, f"{slug}_{today_str}.pdf"),
+        ]
+        if "hindu" in slug:
+            candidates.append(os.path.join(EPAPER_DIR, f"the_hindu_analysis_{today_str}.pdf"))
+
+        for path in candidates:
+            if os.path.exists(path) and os.path.getsize(path) > 10000:
+                return [{"name": paper_name, "pdf_path": path}]
+
+        # Download from dailyepaper.in if not on disk yet
+        url = None
+        if "hindu" in slug:
+            url = EPAPER_PAGE_URLS.get("the_hindu_analysis")
+        else:
+            pages = self.fetcher.discover_kannada_epaper_pages()
+            for k, v in {**DEFAULT_KANNADA_EPAPERS, **pages}.items():
+                if paper_name.lower() in k.lower() or k.lower() in paper_name.lower():
+                    url = v
+                    break
+
+        if url:
+            try:
+                fid, _ = self.fetcher.find_drive_link_for_today(paper_name, custom_url=url)
+                if fid:
+                    out_path = candidates[0]
+                    if self.fetcher.download_drive_pdf(fid, out_path):
+                        return [{"name": paper_name, "pdf_path": out_path}]
+            except Exception as e:
+                logger.warning(f"Failed downloading {paper_name} ePaper: {e}")
+
+        return []
+
+    def _translate_mcq_bank_to_kannada(self, merged: Dict[str, Any]) -> Dict[str, Any]:
+        """Translate all MCQ questions, statements, options, answers, and Mains hooks into Kannada."""
+        tr = self.news_helper._translate_to_kannada
+        kn_selected = [
+            {"page": x.get("page", 1), "headline": tr(x.get("headline", "")), "category": tr(x.get("category", ""))}
+            for x in merged.get("selected", [])
+        ]
+        kn_part_a = [
+            {
+                "question": tr(q.get("question", "")),
+                "options": [tr(o) for o in q.get("options", [])],
+                "answer": q.get("answer", "a"),
+                "explanation": tr(q.get("explanation", "")),
+                "source_tag": q.get("source_tag", ""),
+            }
+            for q in merged.get("part_a", [])
+        ]
+        kn_part_b = [
+            {
+                "question": tr(q.get("question", "")),
+                "statements": [tr(s) for s in q.get("statements", [])],
+                "options": [tr(o) for o in q.get("options", [])],
+                "answer": q.get("answer", "a"),
+                "trap_type": tr(q.get("trap_type", "")),
+                "explanation": tr(q.get("explanation", "")),
+                "source_tag": q.get("source_tag", ""),
+            }
+            for q in merged.get("part_b", [])
+        ]
+        kn_part_c = [
+            {
+                "question": tr(q.get("question", "")),
+                "clues": [tr(c) for c in q.get("clues", [])],
+                "options": [tr(o) for o in q.get("options", [])],
+                "answer": q.get("answer", "a"),
+                "location_key": tr(q.get("location_key", "")),
+                "source_tag": q.get("source_tag", ""),
+            }
+            for q in merged.get("part_c", [])
+        ]
+        kn_part_d_mains = [
+            {
+                "marks": tr(m.get("marks", "")),
+                "gs_paper": m.get("gs_paper", ""),
+                "question": tr(m.get("question", "")),
+                "static_hooks": [tr(h) for h in m.get("static_hooks", [])],
+            }
+            for m in merged.get("part_d_mains", [])
+        ]
+        kn_part_d_databank = [
+            {
+                "gem": tr(d.get("gem", "")),
+                "usage": tr(d.get("usage", "")),
+                "source_tag": d.get("source_tag", ""),
+            }
+            for d in merged.get("part_d_databank", [])
+        ]
+        return {
+            "kn_selected": kn_selected,
+            "kn_part_a": kn_part_a,
+            "kn_part_b": kn_part_b,
+            "kn_part_c": kn_part_c,
+            "kn_part_d_mains": kn_part_d_mains,
+            "kn_part_d_databank": kn_part_d_databank,
+        }
+
+    def synthesize_paper_mcq_bank(
+        self, paper_name: str, date_str: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Generate a bilingual (English + Kannada) 4-layer MCQ & Mains Question Bank
+        specifically from a single newspaper ('The Hindu', 'Prajavani', or 'Vijay Karnataka').
+        """
+        now_ist = self.get_ist_now()
+        if not date_str:
+            date_str = now_ist.strftime("%Y-%m-%d")
+        short_date = now_ist.strftime("%d %b %Y").lstrip("0")
+
+        papers = self._collect_single_epaper(paper_name, date_str)
+        logger.info(f"MCQ Synthesizer for {paper_name} ({date_str}): found {len(papers)} ePaper file(s)")
+
+        merged = {
+            "selected": [],
+            "skipped": [],
+            "part_a": [],
+            "part_b": [],
+            "part_c": [],
+            "part_d_mains": [],
+            "part_d_databank": [],
+        }
+
+        ai_succeeded = False
+        if getattr(self.ai, "providers", None) and papers:
+            for p in papers:
+                pname = p["name"]
+                pages = self._extract_pages_from_pdf(p["pdf_path"])
+                if pages:
+                    for start in range(0, len(pages), 3):
+                        res = self._analyze_batch_with_ai(pname, pages[start:start + 3])
+                        if res:
+                            ai_succeeded = True
+                            for key in merged:
+                                items = res.get(key, [])
+                                if isinstance(items, list):
+                                    merged[key].extend(items)
+                        elif not getattr(self.ai, "providers", None):
+                            break
+                else:
+                    logger.info(f"{pname} is an image-only scan; running Gemini Vision extraction...")
+                    img_pages = self._extract_page_images_from_pdf(p["pdf_path"], max_pages=10)
+                    for start in range(0, len(img_pages), 2):
+                        res = self._analyze_images_with_ai(pname, img_pages[start:start + 2])
+                        if res:
+                            ai_succeeded = True
+                            for key in merged:
+                                items = res.get(key, [])
+                                if isinstance(items, list):
+                                    merged[key].extend(items)
+                        elif not getattr(self.ai, "providers", None):
+                            break
+
+        # Paper-specific RSS source if ePaper was unavailable or yielded no items
+        src_type = "hindu" if "hindu" in paper_name.lower() else "prajavani"
+        if (not ai_succeeded or (len(merged["part_a"]) + len(merged["part_b"])) == 0) and getattr(self.ai, "providers", None):
+            rss_articles = self.news_helper.fetch_24h_news(source_type=src_type, max_articles=15)
+            if rss_articles:
+                rss_pages = [(i + 1, f"{a.get('title', '')}\n{a.get('summary', '')}") for i, a in enumerate(rss_articles)]
+                for start in range(0, len(rss_pages), 5):
+                    res = self._analyze_batch_with_ai(paper_name, rss_pages[start:start + 5])
+                    if res:
+                        ai_succeeded = True
+                        for key in merged:
+                            items = res.get(key, [])
+                            if isinstance(items, list):
+                                merged[key].extend(items)
+
+        if not ai_succeeded or (len(merged["part_a"]) + len(merged["part_b"])) == 0:
+            fb = self._fallback_from_clean_news(papers)
+            for key in merged:
+                if not merged[key]:
+                    merged[key] = fb.get(key, [])
+
+        for part_key in ("part_a", "part_b", "part_c"):
+            for q in merged[part_key]:
+                ans = str(q.get("answer", "a")).strip("() ").lower()
+                q["answer"] = ans[:1] if ans else "a"
+
+        kn_bundle = self._translate_mcq_bank_to_kannada(merged)
+        total_mcqs = len(merged["part_a"]) + len(merged["part_b"]) + len(merged["part_c"])
+        kn_title_map = {
+            "The Hindu": "ದಿ ಹಿಂದೂ",
+            "Prajavani": "ಪ್ರಜಾವಾಣಿ",
+            "Vijay Karnataka": "ವಿಜಯ ಕರ್ನಾಟಕ",
+        }
+        return {
+            "date_str": date_str,
+            "short_date": short_date,
+            "paper_title": paper_name,
+            "paper_title_kn": kn_title_map.get(paper_name, paper_name),
+            "paper_names": [paper_name],
+            "total_mcqs": total_mcqs,
+            "counts": {
+                "selected": len(merged["selected"]),
+                "part_a": len(merged["part_a"]),
+                "part_b": len(merged["part_b"]),
+                "part_c": len(merged["part_c"]),
+                "part_d_mains": len(merged["part_d_mains"]),
+                "part_d_databank": len(merged["part_d_databank"]),
+            },
+            **merged,
+            **kn_bundle,
+        }
+
     def synthesize_daily_mcq_bank(self, date_str: Optional[str] = None) -> Dict[str, Any]:
         """
         Main entry point: reads today's noon ePapers, runs 4-layer question extraction

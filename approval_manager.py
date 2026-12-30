@@ -62,24 +62,27 @@ class ApprovalManager:
         except Exception as e:
             logger.error(f"Error saving approval state: {e}")
 
-    def _send_evening_mcq_to_channels(self, mcq_pdf: str, today: str) -> bool:
-        """Broadcast the evening MCQ & Mains Question Bank PDF to Telegram & WhatsApp."""
-        print("   Posting Daily Newspaper MCQ & Mains Question Bank PDF to group...")
-        caption = (
-            f"📝 <b>Daily Newspaper MCQ &amp; Mains Question Bank</b>\n"
-            f"📅 Date: {today}\n"
-            f"🎯 Sources: Today's Noon Newspapers (KPSC Group-C/PSI, KAS/UPSC Traps, Map &amp; Mains)"
-        )
-        run_async(self.poster.send_document(mcq_pdf, caption=caption, target_channel=CHANNEL_ID))
+    def _send_evening_mcq_to_channels(self, mcq_pdfs: list, today: str) -> bool:
+        """Broadcast separate bilingual MCQ & Mains Question Bank PDFs (The Hindu, Prajavani, Vijay Karnataka)."""
+        for paper_name, pdf_path in mcq_pdfs:
+            if not pdf_path or not os.path.exists(pdf_path):
+                continue
+            print(f"   Posting {paper_name} Bilingual MCQ Bank PDF to group...")
+            caption = (
+                f"📝 <b>{paper_name} — Daily MCQ &amp; Mains Question Bank</b>\n"
+                f"📅 Date: {today}\n"
+                f"🌐 Bilingual: English &amp; ಕನ್ನಡ (KPSC Group-C/PSI, KAS/UPSC Traps, Map &amp; Mains)"
+            )
+            run_async(self.poster.send_document(pdf_path, caption=caption, target_channel=CHANNEL_ID))
 
-        if KAN_CHANNEL_ID and KAN_CHANNEL_ID != CHANNEL_ID:
-            try:
-                run_async(self.poster.send_document(mcq_pdf, caption=caption, target_channel=KAN_CHANNEL_ID))
-            except Exception as e:
-                logger.warning(f"Could not post MCQ PDF to secondary channel {KAN_CHANNEL_ID}: {e}")
+            if KAN_CHANNEL_ID and KAN_CHANNEL_ID != CHANNEL_ID:
+                try:
+                    run_async(self.poster.send_document(pdf_path, caption=caption, target_channel=KAN_CHANNEL_ID))
+                except Exception as e:
+                    logger.warning(f"Could not post {paper_name} MCQ PDF to secondary channel {KAN_CHANNEL_ID}: {e}")
 
-        if self.wa.is_enabled:
-            self.wa.send_document(mcq_pdf, caption=self.wa.html_to_whatsapp(caption))
+            if self.wa.is_enabled:
+                self.wa.send_document(pdf_path, caption=self.wa.html_to_whatsapp(caption))
         return True
 
     def _send_daily_pdfs_to_channels(self, hindu_pdf: str, prajavani_pdf: str, today: str) -> bool:
@@ -146,22 +149,22 @@ class ApprovalManager:
 
         if today in state and not force_regenerate:
             if state[today].get("status") == "posted":
-                mcq_pdf = state[today].get("mcq_pdf")
-                if mcq_pdf and os.path.exists(mcq_pdf):
-                    print(f"Today's evening MCQ PDF already posted. Skipping.")
+                mcq_pdfs = state[today].get("mcq_pdfs", [])
+                if mcq_pdfs and all(os.path.exists(p) for _, p in mcq_pdfs):
+                    print(f"Today's evening MCQ PDFs already posted. Skipping.")
                     return state[today]
 
         print("\n" + "=" * 60)
-        print("   📝 GENERATING EVENING MCQ & MAINS BANK FROM NOON NEWSPAPERS")
+        print("   📝 GENERATING 3 BILINGUAL MCQ BANKS (HINDU, PRAJAVANI, VIJAY KARNATAKA)")
         print("   ⏰ Mode: Direct post to group when ready")
         print("=" * 60)
 
-        mcq_pdf = self.pipeline.generate_evening_mcq_pdf(today)
-        self._send_evening_mcq_to_channels(mcq_pdf, today)
+        mcq_pdfs = self.pipeline.generate_evening_mcq_pdfs(today)
+        self._send_evening_mcq_to_channels(mcq_pdfs, today)
 
         current_time_str = self.get_ist_now().strftime("%H:%M:%S")
         state[today] = {
-            "mcq_pdf": mcq_pdf,
+            "mcq_pdfs": mcq_pdfs,
             "status": "posted",
             "generated_at": current_time_str,
             "approved_at": current_time_str,
@@ -169,7 +172,7 @@ class ApprovalManager:
         }
         self.save_state(state)
 
-        print(f"\n✅ Evening MCQ Question Bank PDF generated and posted to group at {current_time_str} IST!")
+        print(f"\n✅ All 3 Evening MCQ Question Bank PDFs generated and posted at {current_time_str} IST!")
         return state[today]
 
     # ════════════════════════════════════════════════════
@@ -297,20 +300,23 @@ class ApprovalManager:
             print("✅ Already posted to public groups today.")
             return True
 
-        # Direct Broadcast: Ensure evening MCQ PDF exists (compile if not already prepared)
-        mcq_pdf = state[today].get("mcq_pdf")
-        if mcq_pdf and not os.path.exists(mcq_pdf):
-            candidate = os.path.join(DATA_DIR, "pdfs", os.path.basename(mcq_pdf.replace("\\", "/")))
-            if os.path.exists(candidate):
-                mcq_pdf = candidate
-                state[today]["mcq_pdf"] = candidate
+        # Direct Broadcast: Ensure all 3 evening MCQ PDFs exist
+        mcq_pdfs = state[today].get("mcq_pdfs", [])
+        resolved_pdfs = []
+        for pname, ppath in mcq_pdfs:
+            if ppath and os.path.exists(ppath):
+                resolved_pdfs.append((pname, ppath))
+            else:
+                cand = os.path.join(DATA_DIR, "pdfs", os.path.basename(str(ppath).replace("\\", "/")))
+                if os.path.exists(cand):
+                    resolved_pdfs.append((pname, cand))
 
-        if not (mcq_pdf and os.path.exists(mcq_pdf)):
-            print("   Compiling fresh evening MCQ PDF for direct broadcast...")
-            mcq_pdf = self.pipeline.generate_evening_mcq_pdf(today)
-            state[today]["mcq_pdf"] = mcq_pdf
+        if len(resolved_pdfs) < 3:
+            print("   Compiling fresh evening bilingual MCQ PDFs for direct broadcast...")
+            resolved_pdfs = self.pipeline.generate_evening_mcq_pdfs(today)
+        state[today]["mcq_pdfs"] = resolved_pdfs
 
-        self._send_evening_mcq_to_channels(mcq_pdf, today)
+        self._send_evening_mcq_to_channels(resolved_pdfs, today)
 
         # Mark as posted
         current_time_str = self.get_ist_now().strftime("%H:%M:%S")
