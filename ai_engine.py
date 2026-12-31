@@ -28,7 +28,9 @@ class AIEngine:
         )
 
         self.providers = []
-        gemini_fallbacks = ["gemini-2.0-flash", "gemini-1.5-flash", "gemini-1.5-pro"]
+        gemini_fallbacks = self._discover_gemini_models(GEMINI_API_KEY or GEMINI_API_KEY_2)
+        if not gemini_fallbacks:
+            gemini_fallbacks = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash"]
 
         if GEMINI_API_KEY and "PASTE_" not in GEMINI_API_KEY and "YOUR_" not in GEMINI_API_KEY and len(GEMINI_API_KEY) > 10:
             self.providers.append({
@@ -107,6 +109,33 @@ class AIEngine:
         self.current_provider_index = 0
         self.last_request_time = 0
         logger.info(f"AI Engine ready with {len(self.providers)} provider(s)")
+
+    def _discover_gemini_models(self, api_key: str):
+        """Query Gemini v1beta/models to get currently supported generateContent models."""
+        if not api_key or len(api_key) <= 10:
+            return []
+        try:
+            r = requests.get(
+                f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+                timeout=8,
+            )
+            if r.status_code == 200:
+                models = []
+                for m in r.json().get("models", []):
+                    methods = m.get("supportedGenerationMethods", [])
+                    name = m.get("name", "").replace("models/", "")
+                    if "generateContent" in methods and "gemini" in name and "embedding" not in name and "tts" not in name:
+                        models.append(name)
+                # Prefer 2.5 flash / flash-lite / pro first
+                preferred = [m for m in ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro"] if m in models]
+                rest = [m for m in models if m not in preferred and "flash" in m]
+                ordered = (preferred + rest)[:5]
+                if ordered:
+                    logger.info(f"  Discovered active Gemini models: {ordered}")
+                    return ordered
+        except Exception:
+            pass
+        return []
 
     def _get_provider(self):
         return self.providers[self.current_provider_index]
