@@ -66,9 +66,23 @@ STEP 2: QUESTION-CONVERSION ENGINE (Extract Maximum Questions Per Article)
 - Layer 3 (Part C - Map & Geography MCQs): For every place, river, strait, port, border crossing, wetland, tiger reserve, or disaster site in the news, create "Places in News + Country/State/Reason" pair-matching or "Identify the Geographical Feature" clue-based MCQs.
 - Layer 4 (Part D - Mains GS & Data Bank): 150-word 10-markers & 250-word 15-markers listing exact Constitutional Articles, SC Judgments, and Hard Data to cite, plus 1-line Data Bank gems usable in Essay and GS-4 Ethics.
 
-STEP 3: FACT-CHECK RULE
-- Never invent or guess external static facts (Act years, Articles, base years, or scheme clauses) if uncertain — append "[Verify]" to any external backfill that needs verification.
+STEP 3: STRICT QUALITY & FACT-CHECK RULES
+- NEVER generate meta-questions asking "which GS paper or syllabus domain does this news belong to" — every MCQ must test actual factual, statutory, constitutional, economic, scientific, or geographical knowledge.
+- NEVER use placeholder text like "[Verify]" or generic options like "Location directly highlighted in today's report".
+- Never invent or guess external static facts (Act years, Articles, base years, or scheme clauses) if uncertain — stick strictly to verified facts and the article content.
 - Generate EVERY high-yield question the pages genuinely support (do not truncate)."""
+
+NOISE_PATTERNS = re.compile(
+    r"(?:stolen\s+scooter|traffic\s+violation\s+notice|illegal\s+gambling|club\s+in\s+bengaluru|"
+    r"bribe\s+case|inspector\s+suspended|threat\s+to\s+.*minister|lodges\s+complaint|"
+    r"counter-complaint|refuses\s+urgent\s+hearing|night\s+walk|chitra\s+santhe|"
+    r"murder|suicide|robbery|theft|accident|film\s+review|cinema|horoscope|matrimonial)",
+    re.IGNORECASE,
+)
+
+
+def _is_noise_item(text: str) -> bool:
+    return bool(NOISE_PATTERNS.search(text or ""))
 
 
 class EPaperMCQSynthesizer:
@@ -137,9 +151,18 @@ class EPaperMCQSynthesizer:
         if not getattr(self.ai, "providers", None):
             return None
 
+        # Clean noise items from RSS/text batches before AI analysis
+        cleaned_batch = []
+        for pnum, txt in page_batch:
+            if len(page_batch) > 3 and _is_noise_item(txt[:250]):
+                continue
+            cleaned_batch.append((pnum, txt))
+        if not cleaned_batch:
+            return None
+
         batch_text = "\n\n".join(
             f"=== {paper_name} | PAGE {pnum} ===\n{txt[:4500]}"
-            for pnum, txt in page_batch
+            for pnum, txt in cleaned_batch
         )[:15000]
 
         prompt = f"""{EXAMINER_SYSTEM_PROMPT}
@@ -471,6 +494,7 @@ Respond ONLY with a single valid JSON object matching this exact schema:
         candidates = [
             os.path.join(EPAPER_DIR, f"{paper_name.replace(' ', '_')}_{today_str}.pdf"),
             os.path.join(EPAPER_DIR, f"{slug}_{today_str}.pdf"),
+            os.path.join(os.path.expanduser("~"), "Downloads", "Telegram Desktop", f"{paper_name.replace(' ', '_')}_{today_str}.pdf"),
         ]
         if "hindu" in slug:
             candidates.append(os.path.join(EPAPER_DIR, f"the_hindu_analysis_{today_str}.pdf"))
@@ -503,7 +527,41 @@ Respond ONLY with a single valid JSON object matching this exact schema:
         return []
 
     def _translate_mcq_bank_to_kannada(self, merged: Dict[str, Any]) -> Dict[str, Any]:
-        """Translate all MCQ questions, statements, options, answers, and Mains hooks into Kannada."""
+        """Translate MCQ bank into natural KPSC-grade Kannada using LLM (with clean fallback)."""
+        import json as _json
+        if getattr(self.ai, "providers", None):
+            try:
+                payload = {
+                    "selected": merged.get("selected", [])[:15],
+                    "part_a": merged.get("part_a", []),
+                    "part_b": merged.get("part_b", []),
+                    "part_c": merged.get("part_c", []),
+                    "part_d_mains": merged.get("part_d_mains", []),
+                    "part_d_databank": merged.get("part_d_databank", []),
+                }
+                tr_prompt = (
+                    "Translate the following UPSC/KPSC exam question bank JSON into natural, accurate, exam-standard Kannada.\n"
+                    "RULES:\n"
+                    "1. Keep proper nouns, acronyms (RBI, SEBI, WADA, KPSC, UPSC, GS-II, GS-III), and option prefixes '(a)', '(b)', '(c)', '(d)' intact and consistent.\n"
+                    "2. Do NOT literally translate brand/platform names like 'Truth Social' or 'Wall Street' into wrong words — transliterate them naturally (e.g., ಟ್ರೂತ್ ಸೋಶಿಯಲ್, ವಾಲ್ ಸ್ಟ್ರೀಟ್).\n"
+                    "3. Keep 'answer', 'page', 'source_tag', 'gs_paper' unchanged.\n"
+                    "4. Return ONLY valid JSON with keys: selected, part_a, part_b, part_c, part_d_mains, part_d_databank.\n\n"
+                    + _json.dumps(payload, ensure_ascii=False)[:14000]
+                )
+                resp = self.ai.query_cached(tr_prompt, temperature=0.1, max_tokens=4000)
+                kn = self.ai.extract_json(resp) if resp else None
+                if isinstance(kn, dict) and (kn.get("part_a") or kn.get("part_b")):
+                    return {
+                        "kn_selected": kn.get("selected", []),
+                        "kn_part_a": kn.get("part_a", []),
+                        "kn_part_b": kn.get("part_b", []),
+                        "kn_part_c": kn.get("part_c", []),
+                        "kn_part_d_mains": kn.get("part_d_mains", []),
+                        "kn_part_d_databank": kn.get("part_d_databank", []),
+                    }
+            except Exception as e:
+                logger.warning(f"LLM Kannada translation failed, falling back: {e}")
+
         tr = self.news_helper._translate_to_kannada
         kn_selected = [
             {"page": x.get("page", 1), "headline": tr(x.get("headline", "")), "category": tr(x.get("category", ""))}
@@ -626,7 +684,10 @@ Respond ONLY with a single valid JSON object matching this exact schema:
         # Paper-specific RSS source if ePaper was unavailable or yielded no items
         src_type = "hindu" if "hindu" in paper_name.lower() else "prajavani"
         if (not ai_succeeded or (len(merged["part_a"]) + len(merged["part_b"])) == 0) and getattr(self.ai, "providers", None):
-            rss_articles = self.news_helper.fetch_24h_news(source_type=src_type, max_articles=15)
+            rss_articles = [
+                a for a in self.news_helper.fetch_24h_news(source_type=src_type, max_articles=18)
+                if not _is_noise_item(f"{a.get('title', '')} {a.get('summary', '')}")
+            ]
             if rss_articles:
                 rss_pages = [(i + 1, f"{a.get('title', '')}\n{a.get('summary', '')}") for i, a in enumerate(rss_articles)]
                 for start in range(0, len(rss_pages), 5):
@@ -639,10 +700,19 @@ Respond ONLY with a single valid JSON object matching this exact schema:
                                 merged[key].extend(items)
 
         if not ai_succeeded or (len(merged["part_a"]) + len(merged["part_b"])) == 0:
-            fb = self._fallback_from_clean_news(papers)
-            for key in merged:
-                if not merged[key]:
-                    merged[key] = fb.get(key, [])
+            logger.error(f"AI MCQ synthesis produced 0 questions for {paper_name}; skipping fake template fallback.")
+            return {
+                "date_str": date_str,
+                "short_date": short_date,
+                "paper_title": paper_name,
+                "paper_title_kn": paper_name,
+                "paper_names": [paper_name],
+                "total_mcqs": 0,
+                "counts": {k: 0 for k in ("selected", "part_a", "part_b", "part_c", "part_d_mains", "part_d_databank")},
+                **merged,
+                "kn_selected": [], "kn_part_a": [], "kn_part_b": [], "kn_part_c": [],
+                "kn_part_d_mains": [], "kn_part_d_databank": [],
+            }
 
         for part_key in ("part_a", "part_b", "part_c"):
             for q in merged[part_key]:

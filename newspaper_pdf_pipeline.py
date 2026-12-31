@@ -103,6 +103,9 @@ class NewspaperPDFPipeline:
             output_path = os.path.join(PDF_DIR, filename)
             logger.info(f"Synthesizing bilingual MCQ Question Bank for {paper_name} ({date_str})...")
             context = synth.synthesize_paper_mcq_bank(paper_name, date_str)
+            if context.get("total_mcqs", 0) == 0:
+                logger.warning(f"Skipping {paper_name} MCQ PDF: 0 exam-grade MCQs generated.")
+                continue
             html = self.engine.render_html("evening_mcq_digest.html", context)
             self.engine.generate_pdf_from_html(html, output_path)
             logger.info(f"Successfully generated {paper_name} MCQ PDF: {output_path}")

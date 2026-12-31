@@ -41,10 +41,11 @@ class PrelimsDrillEngine:
 🔢 <b>Questions / ಪ್ರಶ್ನೆಗಳು:</b> 3 Bilingual MCQs (ದ್ವಿಭಾಷಾ ಕ್ವಿಜ್)
 ⏱️ <b>Time / ಸಮಯ:</b> 1 Min per Question
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-🧠 <i>Attempt the interactive bilingual quiz polls below! Tap to reveal the answer & explanation.
+🧠 <i>Attempt the interactive bilingual quiz polls below! Tap to reveal the answer &amp; explanation.
 ಕೆಳಗಿನ ಕ್ವಿಜ್ ಪೋಲ್‌ಗಳಲ್ಲಿ ಸರಿಯಾದ ಉತ್ತರವನ್ನು ಆಯ್ಕೆ ಮಾಡಿ!</i>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-#DailyQuiz #UPSC #KPSC #ದ್ವಿಭಾಷಾಕ್ವಿಜ್"""
+📢 Join @Kansiri_exam_prep | Share with fellow UPSC/KPSC aspirants
+#DailyQuiz #UPSC #KPSC #KPSC_Quiz #BilingualQuiz"""
         elif is_kannada:
             return f"""🎯 <b>ದೈನಂದಿನ ಕ್ವಿಜ್ ಸರಣಿ | {self.today_date}</b>
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -76,18 +77,20 @@ class PrelimsDrillEngine:
         for mcq in module.get("prelims_mcqs", []):
             if is_bilingual and "bilingual_poll" in mcq:
                 bp = mcq["bilingual_poll"]
+                expl = (bp.get("explanation") or mcq.get("explanation") or "Review the Daily 360° Dossier above for details.").strip()
                 polls.append({
                     "question": bp["question"][:300],
                     "options": [opt[:100] for opt in bp["options"]][:10],
                     "correct_option_id": bp.get("correct_option_id", mcq.get("correct_option_id", 0)),
-                    "explanation": bp.get("explanation", "")[:200]
+                    "explanation": expl[:200]
                 })
             else:
+                expl = (mcq.get("explanation") or "Review the Daily 360° Dossier above for details.").strip()
                 polls.append({
                     "question": mcq["question"][:300],
                     "options": [opt[:100] for opt in mcq["options"]][:10],
                     "correct_option_id": mcq["correct_option_id"],
-                    "explanation": mcq["explanation"][:200]
+                    "explanation": expl[:200]
                 })
         return polls
 

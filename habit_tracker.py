@@ -70,16 +70,39 @@ class HabitTracker:
 
         if not is_kannada:
             topic = module.get('sub_topic', 'Current Affairs & GS')
-            return f"🌅 <b>Good morning, future officers!</b>\n🎯 <b>Today's Focus:</b> {topic}. Stay focused and make today count! 💪"
+            return (
+                f"🌅 <b>Morning Target | {self.today_date}</b>\n"
+                f"🎯 <b>Today's GS Focus:</b> {topic}\n"
+                f"📝 <i>8:30 AM: 360° Dossier | 1:00 PM: Prelims Quiz | Evening: Newspaper MCQ Bank</i>\n"
+                f"📢 @Kansiri_exam_prep"
+            )
         else:
             topic = module.get('kannada_title', module.get('sub_topic', 'ಪ್ರಚಲಿತ ಘಟನೆಗಳು'))
-            return f"🌅 <b>ಶುಭೋದಯ, ಭಾವಿ ಅಧಿಕಾರಿಗಳೇ!</b>\n🎯 <b>ಇಂದಿನ ವಿಷಯ:</b> {topic}. ಪರಿಶ್ರಮ ಮುಂದುವರಿಯಲಿ, ಶುಭದಿನ! 💪"
+            return (
+                f"🌅 <b>ಇಂದಿನ ಗುರಿ | {self.today_date}</b>\n"
+                f"🎯 <b>ಇಂದಿನ ವಿಷಯ:</b> {topic}\n"
+                f"📝 <i>ಬೆಳಗ್ಗೆ 8:30: 360° ವಿಶ್ಲೇಷಣೆ | ಮಧ್ಯಾಹ್ನ 1:00: ಕ್ವಿಜ್ | ಸಂಜೆ: ಪತ್ರಿಕೆ MCQ ಬ್ಯಾಂಕ್</i>\n"
+                f"📢 @Kansiri_exam_prep"
+            )
 
     def generate_night_audit(self, module: Dict[str, Any] = None, is_kannada: bool = False) -> str:
+        if not module:
+            module = get_daily_module()
+        mains_q = module.get("mains_question", "Summarize 3 key constitutional/policy takeaways from today's news in 150 words.")
         if not is_kannada:
-            return "🌙 <b>Good night, aspirants!</b>\n💤 Rest well tonight, recharge completely, and wake up refreshed for tomorrow!"
+            return (
+                f"🌙 <b>Night Active Recall | {self.today_date}</b>\n"
+                f"✍️ <b>Mains / Revision Prompt:</b> {mains_q}\n"
+                f"💡 <i>Close your notes and recall 3 key facts from today before sleeping.</i>\n"
+                f"📢 @Kansiri_exam_prep"
+            )
         else:
-            return "🌙 <b>ಶುಭರಾತ್ರಿ, ಭಾವಿ ಅಧಿಕಾರಿಗಳೇ!</b>\n💤 ಶಾಂತವಾಗಿ ವಿಶ್ರಾಂತಿ ಪಡೆಯಿರಿ, ನಾಳೆ ಹೊಸ ಹುರುಪಿನೊಂದಿಗೆ ಕಲಿಯೋಣ!"
+            return (
+                f"🌙 <b>ರಾತ್ರಿ ಪುನರಾವರ್ತನೆ | {self.today_date}</b>\n"
+                f"✍️ <b>ಅಭ್ಯಾಸ ಪ್ರಶ್ನೆ:</b> {mains_q}\n"
+                f"💡 <i>ಮಲಗುವ ಮುನ್ನ ಇಂದು ಓದಿದ 3 ಪ್ರಮುಖ ಅಂಶಗಳನ್ನು ಪುಸ್ತಕ ಮುಚ್ಚಿ ನೆನಪಿಸಿಕೊಳ್ಳಿ.</i>\n"
+                f"📢 @Kansiri_exam_prep"
+            )
 
 
 if __name__ == "__main__":

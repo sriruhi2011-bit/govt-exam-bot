@@ -119,7 +119,7 @@ def get_demo_kannada_data():
         "date_str": now.strftime("%d %B %Y"),
         "main_banner": "KPSC / KEA Exams: KAS · PSI · PDO · FDA · SDA & more",
         "sub_banner": "ದೈನಂದಿನ ಪ್ರಜಾವಾಣಿ ಸಮಗ್ರ ವಿಶ್ಲೇಷಣೆ",
-        "footer_brand": "KPSCinsights | Daily Prajavani Exam Analysis | Telegram: @kansiri_daily_updates",
+        "footer_brand": "KPSCinsights | Daily Prajavani Exam Analysis | Telegram: @Kansiri_exam_prep",
         "topics": [
             {
                 "title": "ನಮ್ಮ ಮೆಟ್ರೊ ಗುಲಾಬಿ ಮಾರ್ಗ: 100 ಕಿ.ಮೀ. ದಾಟಿದ ಬೆಂಗಳೂರು ಮೆಟ್ರೊ ಜಾಲ",

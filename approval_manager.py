@@ -71,7 +71,8 @@ class ApprovalManager:
             caption = (
                 f"📝 <b>{paper_name} — Daily MCQ &amp; Mains Question Bank</b>\n"
                 f"📅 Date: {today}\n"
-                f"🌐 Bilingual: English &amp; ಕನ್ನಡ (KPSC Group-C/PSI, KAS/UPSC Traps, Map &amp; Mains)"
+                f"🌐 Bilingual: English &amp; ಕನ್ನಡ (KPSC Group-C/PSI, KAS/UPSC Traps, Map &amp; Mains)\n"
+                f"📢 Join @Kansiri_exam_prep | Share with fellow aspirants"
             )
             run_async(self.poster.send_document(pdf_path, caption=caption, target_channel=CHANNEL_ID))
 

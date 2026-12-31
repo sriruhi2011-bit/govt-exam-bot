@@ -487,6 +487,12 @@ def job_kannada_epapers(force: bool = False):
         print("   No Kannada ePapers available for today yet.")
         return
 
+    # Download ePapers locally for MCQ/Mains synthesis; only broadcast raw PDFs if explicitly enabled
+    if os.environ.get("POST_RAW_EPAPERS", "false").lower() != "true":
+        logger.info(f"Downloaded {len(papers)} ePapers locally for MCQ synthesis (skipping raw ePaper broadcast to avoid channel spam/DMCA).")
+        mark_done('kannada_epapers')
+        return
+
     sent_count = 0
     max_tg_bytes = 49 * 1024 * 1024  # Telegram Bot API 50 MB document limit
     for p in papers:

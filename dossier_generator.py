@@ -60,6 +60,7 @@ class DossierGenerator:
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎯 <b>Exam Takeaway:</b>
 <i>Use this dossier for today's 1:00 PM Prelims Quiz Drill!</i>
+📢 Join @Kansiri_exam_prep | Share with fellow UPSC/KPSC aspirants
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 #UPSC #KPSC #KAS #Mains360 #{module['id'].split('_')[0]}"""
         return post
@@ -103,9 +104,10 @@ class DossierGenerator:
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
 🎯 <b>ಪರೀಕ್ಷಾ ದೃಷ್ಟಿಕೋನ:</b>
-<i>ಇಂದಿನ ಪ್ರಿಲಿಮ್ಸ್ ಕ್ವಿಜ್ ಈ ವಿಷಯದ ಮೇಲಿರುತ್ತದೆ!</i>
+<i>ಇಂದಿನ ಮಧ್ಯಾಹ್ನ 1:00 ಗಂಟೆಯ ಪ್ರಿಲಿಮ್ಸ್ ಕ್ವಿಜ್ ಈ ವಿಷಯದ ಮೇಲಿರುತ್ತದೆ!</i>
+📢 ಸೇರಿ @Kansiri_exam_prep | ನಿಮ್ಮ ಸ್ನೇಹಿತರೊಂದಿಗೆ ಹಂಚಿಕೊಳ್ಳಿ
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-#KPSC #KAS #PSI #FDA #UPSCಕನ್ನಡ"""
+#KPSC #KAS #PSI #FDA #UPSC_Kannada"""
         return post
 
 

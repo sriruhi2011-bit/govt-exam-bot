@@ -59,11 +59,54 @@ class AIEngine:
             logger.info(f"  Provider added: Google Gemini Key 2 ({gemini_fallbacks[0]})")
 
         if not self.providers:
-            logger.warning("No Gemini API key configured; AI Engine running in offline fallback mode.")
+            if GROQ_API_KEY and "PASTE_" not in GROQ_API_KEY and "YOUR_" not in GROQ_API_KEY and len(GROQ_API_KEY) > 10:
+                self.providers.append({
+                    "name": "Groq",
+                    "type": "openai",
+                    "key": GROQ_API_KEY,
+                    "model": "llama-3.3-70b-versatile",
+                    "fallback_models": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
+                    "model_idx": 0,
+                    "url": "https://api.groq.com/openai/v1/chat/completions",
+                    "rpm": 25,
+                    "fails": 0
+                })
+                logger.info("  Provider added: Groq (llama-3.3-70b-versatile)")
+
+            if CEREBRAS_API_KEY and "PASTE_" not in CEREBRAS_API_KEY and "YOUR_" not in CEREBRAS_API_KEY and len(CEREBRAS_API_KEY) > 10:
+                self.providers.append({
+                    "name": "Cerebras",
+                    "type": "openai",
+                    "key": CEREBRAS_API_KEY,
+                    "model": "llama3.1-70b",
+                    "fallback_models": ["llama3.1-70b", "llama3.1-8b"],
+                    "model_idx": 0,
+                    "url": "https://api.cerebras.ai/v1/chat/completions",
+                    "rpm": 25,
+                    "fails": 0
+                })
+                logger.info("  Provider added: Cerebras")
+
+            if OPENROUTER_API_KEY and "PASTE_" not in OPENROUTER_API_KEY and "YOUR_" not in OPENROUTER_API_KEY and len(OPENROUTER_API_KEY) > 10:
+                self.providers.append({
+                    "name": "OpenRouter",
+                    "type": "openai",
+                    "key": OPENROUTER_API_KEY,
+                    "model": "meta-llama/llama-3.3-70b-instruct:free",
+                    "fallback_models": ["meta-llama/llama-3.3-70b-instruct:free"],
+                    "model_idx": 0,
+                    "url": "https://openrouter.ai/api/v1/chat/completions",
+                    "rpm": 15,
+                    "fails": 0
+                })
+                logger.info("  Provider added: OpenRouter")
+
+        if not self.providers:
+            logger.warning("No AI API key configured; AI Engine running in offline fallback mode.")
 
         self.current_provider_index = 0
         self.last_request_time = 0
-        logger.info(f"AI Engine ready with {len(self.providers)} Gemini provider(s)")
+        logger.info(f"AI Engine ready with {len(self.providers)} provider(s)")
 
     def _get_provider(self):
         return self.providers[self.current_provider_index]
@@ -242,6 +285,10 @@ class AIEngine:
 
     def query_with_images(self, prompt: str, images_b64: list, temperature: float = 0.2, max_tokens: int = 3600):
         """Query Gemini Vision with base64-encoded JPEG page images."""
+        gemini_providers = [p for p in self.providers if p.get("type") == "gemini"]
+        if not gemini_providers:
+            logger.info("No Gemini Vision provider available; skipping image-based extraction.")
+            return None
         return self.query(prompt, temperature=temperature, max_tokens=max_tokens, images_b64=images_b64)
 
     def extract_json(self, text):

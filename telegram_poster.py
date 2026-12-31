@@ -59,6 +59,7 @@ class TelegramPoster:
             return False
 
     async def _send_single_message(self, chat_id: str, text: str):
+        import re
         bot = self._get_bot()
         try:
             await bot.send_message(
@@ -68,10 +69,11 @@ class TelegramPoster:
                 disable_web_page_preview=True
             )
         except Exception as html_err:
-            logger.warning(f"HTML send failed ({html_err}), retrying without parse_mode...")
+            logger.warning(f"HTML send failed ({html_err}), retrying as clean plain text...")
+            plain_text = re.sub(r"</?(?:b|i|u|s|code|pre|a|blockquote)[^>]*>", "", text)
             await bot.send_message(
                 chat_id=chat_id,
-                text=text,
+                text=plain_text,
                 disable_web_page_preview=True
             )
 
